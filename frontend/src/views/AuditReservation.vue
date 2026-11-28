@@ -42,6 +42,7 @@
           start-placeholder="开始日期"
           end-placeholder="结束日期"
           style="flex: 0 0 600px"
+          single-panel
           @change="handleSearch"
         />
         <el-button type="primary" @click="handleSearch">查询</el-button>

@@ -70,6 +70,7 @@ describe('ReservationAudit', () => {
   it('loads audit history with default filters', async () => {
     const wrapper = await mountPage()
 
+    expect(wrapper.text()).toContain('预约操作记录')
     expect(mocks.getAuditHistoryApi).toHaveBeenCalledWith(
       expect.objectContaining({
         page: 1,

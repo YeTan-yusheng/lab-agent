@@ -132,7 +132,7 @@ const menus = [
     capability: Capability.AUDIT_RESERVATION
   },
   {
-    label: '预约审计',
+    label: '预约操作记录',
     path: '/manager/reservation-audit',
     icon: Checked,
     capability: Capability.AUDIT_RESERVATION

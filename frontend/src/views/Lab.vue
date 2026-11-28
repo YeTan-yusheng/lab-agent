@@ -6,6 +6,7 @@
           <span>实验室管理</span>
         </div>
       </template>
+      <!-- 查询区 -->
       <div style="margin-bottom: 10px">
         <el-input
           placeholder="请输入名称或位置查询"
@@ -127,7 +128,7 @@
           <el-input-number v-model="form.capacity" :min="1" :max="500" />
         </el-form-item>
         <div style="display: flex; align-items: flex-start">
-          <el-form-item label="开放-开始时间" prop="open_time">
+          <el-form-item class="time-from-item" label="开放-开始时间" prop="open_time">
             <el-time-picker
               v-model="form.open_time"
               format="HH:mm"
@@ -138,7 +139,7 @@
               @change="validateTimeFields"
             />
           </el-form-item>
-          <el-form-item label="开放-结束时间" prop="close_time">
+          <el-form-item class="time-to-item" label="开放-结束时间" prop="close_time">
             <el-time-picker
               v-model="form.close_time"
               format="HH:mm"
@@ -398,3 +399,11 @@ onMounted(() => {
   load()
 })
 </script>
+
+<style scoped>
+.time-from-item :deep(.el-form-item__label),
+.time-from-item :deep(.el-form-item__label) {
+  line-height: 18px;
+  height: 18px;
+}
+</style>
