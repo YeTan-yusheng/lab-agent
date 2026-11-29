@@ -161,16 +161,15 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import Capability from '@/utils/permissions'
 import { useUser } from '@/utils/user'
 import { computed } from 'vue'
+import { usePagination } from '@/composables/usePagination'
 
 const { userInfo, can } = useUser()
-const params = reactive({
-  page: 1,
-  pageSize: 10,
-  keywords: ''
-})
+const { params, total } = usePagination(
+  { keywords: '' },
+  { pageSizeKey: 'pageSize' }
+)
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 const dialogVisible = ref(false)
 const formRef = ref()
 // 角色选项

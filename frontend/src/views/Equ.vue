@@ -238,12 +238,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUser } from '@/utils/user'
 import { Capability } from '@/utils/permissions'
 import { useImageUpload } from '@/utils/image'
+import { usePagination } from '@/composables/usePagination'
 
 const { can } = useUser()
 const { beforeAvatarUpload, handleFileUpload } = useImageUpload()
-const params = reactive({
-  page: 1,
-  page_size: 10,
+const { params, total } = usePagination({
   keywords: '',
   lab_id: null,
   status: null
@@ -253,7 +252,6 @@ const detailLoading = ref(false)
 const formLoading = ref(false)
 const tableData = ref([])
 const labOptions = ref([])
-const total = ref(0)
 const dialogVisible = ref(false)
 const formRef = ref()
 const form = reactive({

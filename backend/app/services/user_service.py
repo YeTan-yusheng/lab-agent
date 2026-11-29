@@ -21,6 +21,7 @@ from app.models.reservation_status_history import ReservationStatusHistory
 from app.schemas.user import UserUpdateRequest, PasswordUpdateRequest
 from app.core.password import verify_password, hash_password
 from app.core.exceptions import BusinessException
+from app.core.pagination import paginate
 from app.core.response import PageResponse
 from app.core.permissions import RoleProfile, validate_roles
 from app.services.audit_service import add_success_audit, write_failed_audit
@@ -90,21 +91,19 @@ def get_user_page_list(
     db: Session, page: int, page_size: int, keywords: str | None = None
 ) -> PageResponse:
     """分页模糊查询用户列表"""
-    if page < 1 or page_size < 1 or page_size > 100:
-        raise BusinessException(
-            code=422,
-            message="分页参数不合法，page_size 必须在 1-100 之间",
-        )
     stmt = select(User)
     if keywords:
         stmt = stmt.where(
             or_(User.username.ilike(f"%{keywords}%"), User.name.ilike(f"%{keywords}%"))
         )
 
-    total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar()
-    items = db.execute(
-        stmt.order_by(User.id.desc()).offset((page - 1) * page_size).limit(page_size)
-    ).scalars()
+    items, total = paginate(
+        db,
+        stmt,
+        page=page,
+        page_size=page_size,
+        order_by=User.id.desc(),
+    )
 
     return PageResponse(
         list=[UserResponse.model_validate(item) for item in items], total=total

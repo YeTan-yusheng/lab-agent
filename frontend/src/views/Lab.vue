@@ -198,18 +198,16 @@ import { useUser } from '@/utils/user'
 import { Capability } from '@/utils/permissions'
 import LabClosedDayDialog from '@/components/LabClosedDayDialog.vue'
 import { useImageUpload } from '@/utils/image'
+import { usePagination } from '@/composables/usePagination'
 
 const { can } = useUser()
 const { beforeAvatarUpload, handleFileUpload } = useImageUpload()
-const params = reactive({
-  page: 1,
-  page_size: 10,
+const { params, total } = usePagination({
   keywords: '',
   status: 1
 })
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 const dialogVisible = ref(false)
 const formRef = ref()
 const formLoading = ref(false)

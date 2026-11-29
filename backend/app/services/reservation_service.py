@@ -14,6 +14,7 @@ from app.models.equipment import Equipment
 from app.models.reservation import Reservation
 from app.models.reservation_status_history import ReservationStatusHistory
 from app.core.exceptions import BusinessException
+from app.core.pagination import QUEUE_MAX_PAGE_SIZE, paginate, validate_page
 from app.core.response import PageResponse
 from app.core.database import SessionLocal
 from app.schemas.reservation import (
@@ -159,12 +160,7 @@ def get_reservation_page_list(
     mine: bool = False,
 ):
     """查询预约记录；mine=True 时强制只看本人，否则审核人可看全部。"""
-    if page < 1 or page_size < 1 or page_size > 100:
-        raise BusinessException(
-            code=422,
-            message="分页参数不合法，page_size 必须在 1-100 之间",
-            error_code="VALIDATION_ERROR",
-        )
+    validate_page(page, page_size)
     role_profile = get_role_profile(current_user)
     date_from = _normalize_date_filter(date_from, "date_from")
     date_to = _normalize_date_filter(date_to, "date_to")
@@ -194,17 +190,18 @@ def get_reservation_page_list(
     if date_to is not None:
         stmt = stmt.where(Reservation.date <= date_to)
 
-    total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar()
-    items = db.execute(
-        stmt.options(
-            selectinload(Reservation.user),
-            selectinload(Reservation.lab),
-            selectinload(Reservation.equipment),
-        )
-        .order_by(Reservation.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).scalars()
+    stmt = stmt.options(
+        selectinload(Reservation.user),
+        selectinload(Reservation.lab),
+        selectinload(Reservation.equipment),
+    )
+    items, total = paginate(
+        db,
+        stmt,
+        page=page,
+        page_size=page_size,
+        order_by=Reservation.id.desc(),
+    )
 
     result = []
     for item in items:
@@ -344,23 +341,16 @@ def get_audit_history_page(
         .join(Lab, Lab.id == Reservation.lab_id)
         .where(*conditions)
         .options(selectinload(ReservationStatusHistory.actor))
-        .order_by(ReservationStatusHistory.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
     )
     # 每条row形式 (history, owner_name, lab_name, res_date, start_time, end_time)
-    rows = db.execute(history_stmt).all()
-
-    total = db.scalar(
-        select(func.count())
-        .select_from(ReservationStatusHistory)
-        .join(
-            Reservation,
-            Reservation.id == ReservationStatusHistory.reservation_id,
-        )
-        .join(User, User.id == Reservation.user_id)
-        .join(Lab, Lab.id == Reservation.lab_id)
-        .where(*conditions)
+    rows, total = paginate(
+        db,
+        history_stmt,
+        page=page,
+        page_size=page_size,
+        order_by=ReservationStatusHistory.id.desc(),
+        max_page_size=QUEUE_MAX_PAGE_SIZE,
+        scalar=False,
     )
 
     items = []

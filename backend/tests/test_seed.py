@@ -20,20 +20,6 @@ from scripts.seed import (
 )
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    SessionLocal = sessionmaker(bind=engine, autoflush=False)
-    with SessionLocal() as session:
-        yield session
-    engine.dispose()
-
-
 def seed_all(db, reset: bool = False, dry_run: bool = False):
     return [
         seed_user(

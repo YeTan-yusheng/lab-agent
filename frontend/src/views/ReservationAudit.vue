@@ -99,17 +99,15 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { getAuditHistoryApi } from '@/api/reservation'
 import { actionTagType, actionText, formatDateTime, statusText } from '@/utils/reservationStatus'
+import { usePagination } from '@/composables/usePagination'
 
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 const dateRange = ref([])
-const params = reactive({
-  page: 1,
-  page_size: 10,
+const { params, total } = usePagination({
   reservation_id: null,
   user_id: null,
   action: null

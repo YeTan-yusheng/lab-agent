@@ -18,22 +18,6 @@ from app.models.base import Base
 from app.services import user_service
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
-
-
 def _user(db, username, roles):
     user = User(
         username=username,

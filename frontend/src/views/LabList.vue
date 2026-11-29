@@ -151,7 +151,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { getLabPageList } from '@/api/lab'
 import { Search } from '@element-plus/icons-vue'
 import router from '@/router'
@@ -159,19 +159,20 @@ import ReserveDialog from '@/components/ReserveDialog.vue'
 import Capability from '@/utils/permissions'
 import { useUser } from '@/utils/user'
 import { isClosedToday } from '@/utils/todayTime'
+import { usePagination } from '@/composables/usePagination'
 
 const { can } = useUser()
 const reserveVisible = ref(false)
 const currentLab = ref(null)
-const params = reactive({
-  page: 1,
-  page_size: 8,
-  keywords: '',
-  status: null
-})
+const { params, total } = usePagination(
+  {
+    keywords: '',
+    status: null
+  },
+  { pageSize: 8 }
+)
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 
 const handleViewEquipment = (lab) => {
   router.push({ path: '/manager/lab-equipment', query: { lab_id: lab.id } })

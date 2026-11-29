@@ -10,22 +10,6 @@ from app.schemas.auth import RegisterRequest
 from app.services import auth_service
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
-
-
 def test_register_duplicate_race_returns_409(db, monkeypatch):
     def duplicate_flush():
         raise IntegrityError(

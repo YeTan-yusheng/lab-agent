@@ -32,20 +32,6 @@ PASSWORD_HASH = hash_password("123456")
 CLOSED_DATE = datetime.date(2099, 12, 31)
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    TestSessionLocal = sessionmaker(bind=engine, autoflush=False)
-    with TestSessionLocal() as session:
-        yield session
-    engine.dispose()
-
-
 def _create_user(db, username, roles):
     user = User(
         username=username,

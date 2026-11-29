@@ -10,22 +10,6 @@ from app.schemas.equipment import EquipmentUpdateRequest
 from app.services import equipment_service
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
-
-
 def _seed(db):
     user = User(
         username="equipment_move_user",

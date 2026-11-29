@@ -106,7 +106,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import {
   cancelReservationApi,
   getReservationHistoryApi,
@@ -122,16 +122,14 @@ import {
   statusTagType,
   statusText
 } from '@/utils/reservationStatus'
+import { usePagination } from '@/composables/usePagination'
 
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 const historyVisible = ref(false)
 const historyLoading = ref(false)
 const historyList = ref([])
-const params = reactive({
-  page: 1,
-  page_size: 10,
+const { params, total } = usePagination({
   status: null,
   mine: true
 })

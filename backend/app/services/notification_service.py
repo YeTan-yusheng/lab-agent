@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.core.exceptions import BusinessException
 from app.core.notification_lifecycle import NotificationErrorCode, NotificationType
+from app.core.pagination import QUEUE_MAX_PAGE_SIZE, paginate
 from app.core.reservation_lifecycle import ReservationAction
 from app.core.response import PageResponse
 from app.models.email_outbox import EmailOutbox
@@ -202,15 +203,17 @@ def get_notification_page_list(
     if is_read is not None:
         stmt = stmt.where(Notification.is_read == is_read)
 
-    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
-    items = db.scalars(
-        stmt.order_by(Notification.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).all()
+    items, total = paginate(
+        db,
+        stmt,
+        page=page,
+        page_size=page_size,
+        order_by=Notification.id.desc(),
+        max_page_size=QUEUE_MAX_PAGE_SIZE,
+    )
     return PageResponse(
         list=[NotificationItem.model_validate(item) for item in items],
-        total=total or 0,
+        total=total,
     )
 
 

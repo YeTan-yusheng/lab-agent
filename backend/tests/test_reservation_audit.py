@@ -28,22 +28,6 @@ from app.services import reservation_service
 PASSWORD_HASH = hash_password("123456")
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
-
-
 def _create_user(db, username, roles):
     user = User(
         username=username,

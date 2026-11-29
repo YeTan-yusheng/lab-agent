@@ -23,22 +23,6 @@ from app.services.email_sender import (
 NOW = datetime(2026, 11, 26, 12, 0)
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
-
-
 class FakeSender:
     def __init__(self, results=None):
         self.results = list(results or [])

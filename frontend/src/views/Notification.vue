@@ -80,7 +80,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   getNotificationList,
   markAllNotificationsRead,
@@ -90,6 +90,7 @@ import { ElMessage } from 'element-plus'
 import router from '@/router'
 import { formatDateTime } from '@/utils/reservationStatus'
 import { useNotificationCount } from '@/composables/useNotificationCount'
+import { usePagination } from '@/composables/usePagination'
 import { useUser } from '@/utils/user'
 import Capability from '@/utils/permissions'
 
@@ -98,11 +99,8 @@ const canAudit = computed(() => can(Capability.AUDIT_RESERVATION))
 const { unreadCount, refresh } = useNotificationCount()
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 const readFilter = ref('all')
-const params = reactive({
-  page: 1,
-  page_size: 10,
+const { params, total } = usePagination({
   is_read: null
 })
 

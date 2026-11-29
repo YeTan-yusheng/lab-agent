@@ -195,7 +195,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import {
   auditReservationApi,
   cancelReservationApi,
@@ -214,17 +214,15 @@ import {
   statusText
 } from '@/utils/reservationStatus'
 import { useAuditPendingCount } from '@/composables/useAuditPendingCount'
+import { usePagination } from '@/composables/usePagination'
 
 const { userInfo } = useUser()
 const { pendingCount, refresh: refreshPendingCount } = useAuditPendingCount()
 const loading = ref(false)
 const tableData = ref([])
-const total = ref(0)
 const labs = ref([])
 const dateRange = ref([])
-const params = reactive({
-  page: 1,
-  page_size: 10,
+const { params, total } = usePagination({
   status: null,
   lab_id: null,
   date_from: null,

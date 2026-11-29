@@ -23,22 +23,6 @@ from app.schemas.reservation import ReservationCreateRequest
 from app.services import notification_service, reservation_service
 
 
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
-
-
 def _user(db, username, roles, *, email=None, status=1):
     user = User(
         username=username,

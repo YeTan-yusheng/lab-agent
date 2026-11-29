@@ -1,7 +1,8 @@
 from datetime import datetime, date
 from sqlalchemy.orm import Session
-from sqlalchemy import delete as sqdelete, func, or_, select
+from sqlalchemy import delete as sqdelete, or_, select
 
+from app.core.pagination import paginate
 from app.core.response import PageResponse
 from app.models.lab import Lab
 from app.schemas.lab import (
@@ -30,11 +31,6 @@ def get_labs_page_list(
     status: int | None = None,
 ) -> PageResponse:
     """分页模糊查询实验室列表"""
-    if page < 1:
-        raise BusinessException(code=422, message="页码必须大于等于1")
-    if page_size < 1 or page_size > 100:
-        raise BusinessException(code=422, message="每页数量必须在1-100之间")
-
     stmt = select(Lab)
     if keywords is not None and keywords.strip() != "":
         stmt = stmt.where(
@@ -43,14 +39,12 @@ def get_labs_page_list(
     if status is not None:
         stmt = stmt.where(Lab.status == status)
 
-    total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar()
-
-    items = (
-        db.execute(
-            stmt.order_by(Lab.id.desc()).offset((page - 1) * page_size).limit(page_size)
-        )
-        .scalars()
-        .all()
+    items, total = paginate(
+        db,
+        stmt,
+        page=page,
+        page_size=page_size,
+        order_by=Lab.id.desc(),
     )
 
     lab_ids = [item.id for item in items]
