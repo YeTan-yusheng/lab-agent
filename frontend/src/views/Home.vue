@@ -132,7 +132,7 @@ onMounted(async () => {
     labTotal.value = '-'
   }
   try {
-    const resRes = await getReservationPageList({ page: 1, page_size: 1 })
+    const resRes = await getReservationPageList({ page: 1, page_size: 1, mine: true })
     if (resRes.code === 200) reservationTotal.value = resRes.data?.total ?? 0
   } catch {
     reservationTotal.value = '-'

@@ -257,10 +257,18 @@ const reasonText = (row) => {
 
 const loadLabs = async () => {
   try {
-    const res = await getLabPageList({ page: 1, page_size: 100 })
-    if (res.code === 200) {
-      labs.value = res.data?.list || []
+    const allLabs = []
+    let page = 1
+    while (page <= 1000) {
+      const res = await getLabPageList({ page, page_size: 100 })
+      if (res.code !== 200) break
+      const list = res.data?.list || []
+      allLabs.push(...list)
+      const total = res.data?.total ?? allLabs.length
+      if (!list.length || allLabs.length >= total) break
+      page += 1
     }
+    labs.value = allLabs
   } catch {}
 }
 

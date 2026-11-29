@@ -159,6 +159,12 @@ def get_reservation_page_list(
     mine: bool = False,
 ):
     """查询预约记录；mine=True 时强制只看本人，否则审核人可看全部。"""
+    if page < 1 or page_size < 1 or page_size > 100:
+        raise BusinessException(
+            code=422,
+            message="分页参数不合法，page_size 必须在 1-100 之间",
+            error_code="VALIDATION_ERROR",
+        )
     role_profile = get_role_profile(current_user)
     date_from = _normalize_date_filter(date_from, "date_from")
     date_to = _normalize_date_filter(date_to, "date_to")
@@ -190,7 +196,12 @@ def get_reservation_page_list(
 
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar()
     items = db.execute(
-        stmt.order_by(Reservation.id.desc())
+        stmt.options(
+            selectinload(Reservation.user),
+            selectinload(Reservation.lab),
+            selectinload(Reservation.equipment),
+        )
+        .order_by(Reservation.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).scalars()
@@ -1004,7 +1015,8 @@ def expire_pending_reservations(
 async def run_expire_scan():
     while True:
         try:
-            expire_pending_reservations()
+            # 扫描包含同步数据库操作，放到线程池，避免阻塞事件循环
+            await asyncio.to_thread(expire_pending_reservations)
         except asyncio.CancelledError:
             raise
         except Exception:

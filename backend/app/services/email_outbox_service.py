@@ -202,7 +202,8 @@ async def run_email_outbox_scan(sender=None):
     sender = sender or build_email_sender(settings)
     while True:
         try:
-            process_email_outbox(sender=sender)
+            # SMTP 和数据库都是同步调用，不能直接阻塞事件循环
+            await asyncio.to_thread(process_email_outbox, sender=sender)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -232,4 +232,29 @@ describe('AuditReservation', () => {
     expect(wrapper.text()).toContain('通过')
     expect(wrapper.text()).toContain('操作人：管理员')
   })
+
+  it('loads labs beyond the first 100 records', async () => {
+    mocks.getLabPageList.mockReset()
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      name: `实验室${index + 1}`
+    }))
+    mocks.getLabPageList
+      .mockResolvedValueOnce({
+        code: 200,
+        data: { list: firstPage, total: 101 }
+      })
+      .mockResolvedValueOnce({
+        code: 200,
+        data: { list: [{ id: 101, name: '实验室101' }], total: 101 }
+      })
+
+    await mountPage()
+
+    expect(mocks.getLabPageList).toHaveBeenCalledTimes(2)
+    expect(mocks.getLabPageList).toHaveBeenNthCalledWith(2, {
+      page: 2,
+      page_size: 100
+    })
+  })
 })

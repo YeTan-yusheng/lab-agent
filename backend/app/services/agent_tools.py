@@ -271,7 +271,7 @@ def _build_all_tools(context: ToolContext):
                     "name": item.name,
                     "lab_id": item.lab_id,
                     "lab_name": item.lab_name,
-                    "sepc": item.spec,
+                    "spec": item.spec,
                     "quantity": item.quantity,
                     "status": item.status,
                 }

@@ -115,6 +115,18 @@ def update_equipment(
     if not lab:
         raise BusinessException(code=404, message="实验室不存在")
 
+    if lab_id != equipment.lab_id:
+        has_reservation = db.scalar(
+            select(Reservation.id)
+            .where(Reservation.equipment_id == equipment.id)
+            .limit(1)
+        )
+        if has_reservation is not None:
+            raise BusinessException(
+                code=409,
+                message="设备已有预约，不能更换实验室",
+            )
+
     existing = db.execute(
         select(Equipment).where(
             Equipment.lab_id == lab_id,

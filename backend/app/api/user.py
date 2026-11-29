@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.models.user import User
@@ -45,8 +45,8 @@ def update_password(
 
 @router.get("/list")
 def get_user_list(
-    page: int = 1,
-    page_size: int = 10,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
     keywords: str | None = None,
     current_user: User = Depends(require_capability(Capability.manage_users)),
     db: Session = Depends(get_db),

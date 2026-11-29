@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.notification_lifecycle import EmailStatus
 from app.models.base import Base
 from app.models.email_outbox import EmailOutbox
+from app.services import email_outbox_service
 from app.services.email_outbox_service import process_email_outbox
 from app.services.email_sender import (
     ConsoleEmailSender,
@@ -232,6 +234,27 @@ def test_smtp_backend_requires_host():
 
     with pytest.raises(ValueError, match="SMTP_HOST"):
         build_email_sender(settings)
+
+
+def test_worker_continues_after_process_error(monkeypatch):
+    calls = []
+
+    def fake_process(**kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("模拟发送异常")
+
+    async def fake_sleep(_seconds):
+        if len(calls) >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(email_outbox_service, "process_email_outbox", fake_process)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(email_outbox_service.run_email_outbox_scan(sender=object()))
+
+    assert len(calls) == 2
 
 
 def test_unknown_backend_is_rejected():

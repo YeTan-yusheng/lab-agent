@@ -19,12 +19,16 @@ vi.mock('@/utils/user', async () => {
   }
 })
 
+const reservationApi = vi.hoisted(() => ({
+  getReservationPageList: vi.fn()
+}))
+
 vi.mock('@/api/lab', () => ({
   getLabPageList: vi.fn().mockResolvedValue({ code: 200, data: { total: 1 } })
 }))
 
 vi.mock('@/api/reservation', () => ({
-  getReservationPageList: vi.fn().mockResolvedValue({ code: 200, data: { total: 2 } })
+  getReservationPageList: reservationApi.getReservationPageList
 }))
 
 import { setTestUser } from '@/utils/user'
@@ -105,6 +109,11 @@ async function shortcutLabels(user) {
 describe('Home 快捷入口按能力显示', () => {
   beforeEach(() => {
     setTestUser(null)
+    reservationApi.getReservationPageList.mockReset()
+    reservationApi.getReservationPageList.mockResolvedValue({
+      code: 200,
+      data: { total: 2 }
+    })
   })
 
   it('学生看到 AI、实验室列表和我的预约，没有管理入口', async () => {
@@ -145,5 +154,15 @@ describe('Home 快捷入口按能力显示', () => {
     expect(labels).toContain('实验室管理')
     expect(labels).toContain('设备管理')
     expect(labels).toContain('用户管理')
+  })
+
+  it('预约统计只请求本人数据', async () => {
+    await shortcutLabels(admin)
+
+    expect(reservationApi.getReservationPageList).toHaveBeenCalledWith({
+      page: 1,
+      page_size: 1,
+      mine: true
+    })
   })
 })

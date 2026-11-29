@@ -1,7 +1,9 @@
 import json
+import logging
+
 from fastapi import Request
 from sqlalchemy.orm import Session
-from sqlalchemy import select, or_, func, delete
+from sqlalchemy import select, or_, func, delete, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.user import (
@@ -12,6 +14,10 @@ from app.schemas.user import (
     UserCreateRequest,
 )
 from app.models.user import User, UserRoles
+from app.models.email_outbox import EmailOutbox
+from app.models.notification import Notification
+from app.models.reservation import Reservation
+from app.models.reservation_status_history import ReservationStatusHistory
 from app.schemas.user import UserUpdateRequest, PasswordUpdateRequest
 from app.core.password import verify_password, hash_password
 from app.core.exceptions import BusinessException
@@ -19,6 +25,8 @@ from app.core.response import PageResponse
 from app.core.permissions import RoleProfile, validate_roles
 from app.services.audit_service import add_success_audit, write_failed_audit
 from app.models.process_audit import ActionType
+
+logger = logging.getLogger(__name__)
 
 
 def get_user_info(user: User) -> CurrentUserResponse:
@@ -61,9 +69,20 @@ def update_password(
         db.commit()
     except SQLAlchemyError as e:
         db.rollback()
-        write_failed_audit(
-            result="failed", error_code=str(type(e).__name__), **audit_dict
-        )
+        try:
+            write_failed_audit(
+                result="failed", error_code=str(type(e).__name__), **audit_dict
+            )
+        except Exception:
+            logger.exception(
+                "write_failed_audit_error",
+                extra={"request_id": request.state.request_id},
+            )
+        raise BusinessException(
+            code=500,
+            message="修改密码失败",
+            error_code="INTERNAL_ERROR",
+        ) from e
     db.refresh(user)
 
 
@@ -71,6 +90,11 @@ def get_user_page_list(
     db: Session, page: int, page_size: int, keywords: str | None = None
 ) -> PageResponse:
     """分页模糊查询用户列表"""
+    if page < 1 or page_size < 1 or page_size > 100:
+        raise BusinessException(
+            code=422,
+            message="分页参数不合法，page_size 必须在 1-100 之间",
+        )
     stmt = select(User)
     if keywords:
         stmt = stmt.where(
@@ -269,6 +293,50 @@ def delete_user(request: Request, db: Session, user_id: int, current_user: User)
         "request_id": request.state.request_id,
     }
     try:
+        reservation_ids = list(
+            db.scalars(
+                select(Reservation.id).where(Reservation.user_id == user_id)
+            ).all()
+        )
+
+        notification_filter = Notification.user_id == user_id
+        if reservation_ids:
+            notification_filter = or_(
+                notification_filter,
+                Notification.reservation_id.in_(reservation_ids),
+            )
+
+        notification_ids = select(Notification.id).where(notification_filter)
+        db.execute(
+            delete(EmailOutbox).where(EmailOutbox.notification_id.in_(notification_ids))
+        )
+        db.execute(delete(Notification).where(notification_filter))
+
+        # 保留他人预约的历史，但解除对目标用户的外键引用
+        db.execute(
+            update(ReservationStatusHistory)
+            .where(ReservationStatusHistory.actor_id == user_id)
+            .values(actor_id=None)
+        )
+        db.execute(
+            update(Reservation)
+            .where(Reservation.reviewer_id == user_id)
+            .values(reviewer_id=None)
+        )
+        db.execute(
+            update(Reservation)
+            .where(Reservation.cancelled_by == user_id)
+            .values(cancelled_by=None)
+        )
+
+        if reservation_ids:
+            db.execute(
+                delete(ReservationStatusHistory).where(
+                    ReservationStatusHistory.reservation_id.in_(reservation_ids)
+                )
+            )
+            db.execute(delete(Reservation).where(Reservation.id.in_(reservation_ids)))
+
         db.delete(user)
         db.flush()
         add_success_audit(db, result="success", **audit_dict)

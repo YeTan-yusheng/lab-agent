@@ -1,4 +1,5 @@
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.user import User, UserRoles
@@ -43,12 +44,16 @@ def register(db: Session, payload: RegisterRequest):
         status=1,
     )
 
-    db.add(user)
-    db.flush()
-    db.add(
-        UserRoles(
-            user_id=user.id,
-            role_code=Role.student.value,
+    try:
+        db.add(user)
+        db.flush()
+        db.add(
+            UserRoles(
+                user_id=user.id,
+                role_code=Role.student.value,
+            )
         )
-    )
-    db.commit()
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise BusinessException(code=409, message="账号已经存在") from exc

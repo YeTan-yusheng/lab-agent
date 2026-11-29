@@ -302,3 +302,4 @@ def test_list_lab_equipments_returns_json(
     assert payload.get("total") == 1, payload
     assert payload["equipments"][0]["id"] == equipment.id
     assert payload["equipments"][0]["lab_id"] == lab.id
+    assert payload["equipments"][0]["spec"] == equipment.spec

@@ -3,7 +3,7 @@ from typing import Literal
 
 
 class ChatMessage(BaseModel):
-    role: str = Literal["assistant", "user"]
+    role: Literal["assistant", "user"]
     content: str
 
 
