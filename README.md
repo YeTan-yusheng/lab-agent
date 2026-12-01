@@ -142,7 +142,7 @@ alembic check
 alembic -x target=test check
 ```
 
-当前 head：`21ea66673db1`。
+当前 head：`71f435c603c0`。
 
 ## CI
 
