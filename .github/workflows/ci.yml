@@ -39,9 +39,9 @@ jobs:
       LOG_TO_FILE: "false"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
           cache: pip
@@ -74,7 +74,7 @@ jobs:
 
       - name: Seed main database for migration test
         working-directory: backend
-        run: python scripts/seed.py --target main --with-demo-data
+        run: python -m scripts.seed --target main --with-demo-data
 
       - name: Run backend tests
         working-directory: backend
@@ -95,9 +95,9 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
           cache: npm
@@ -118,7 +118,7 @@ jobs:
   docker-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build backend image
         run: docker build -t lab-agent-backend ./backend
