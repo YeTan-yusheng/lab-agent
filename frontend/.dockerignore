@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.pytest_cache/
+.vscode/
+.git/
+Dockerfile
+.dockerignore
+npm-debug.log*
+.env.local
+.env.*.local

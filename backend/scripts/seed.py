@@ -1,5 +1,5 @@
 """
-初始化创建种子数据，默认落测试库，如需修改请修改 test_database_url
+初始化创建种子数据，默认落测试库；Docker/演示环境可用 --target main 落主库。
 """
 
 import argparse
@@ -320,6 +320,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="只预览，不写数据库")
     parser.add_argument("--force", action="store_true", help="非开发环境显式确认执行")
+    parser.add_argument(
+        "--target",
+        choices=("test", "main"),
+        default="test",
+        help="种子数据写入测试库或主库",
+    )
     args = parser.parse_args(argv)
 
     if settings.app_env == "production" and not args.force:
@@ -334,8 +340,16 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    if not settings.test_database_url:
-        print("TEST_DATABASE_URL 未配置", file=sys.stderr)
+    target_url = (
+        settings.database_url
+        if args.target == "main"
+        else settings.test_database_url
+    )
+    if not target_url:
+        print(
+            "DATABASE_URL 或 TEST_DATABASE_URL 未配置",
+            file=sys.stderr,
+        )
         return 2
 
     password = settings.seed_default_password
@@ -350,10 +364,10 @@ def main(argv: list[str] | None = None) -> int:
             print("SEED_DEFAULT_PASSWORD 未配置", file=sys.stderr)
             return 2
 
-    print(f"target database: {mask_database_url(settings.test_database_url)}")
+    print(f"target database: {mask_database_url(target_url)}")
 
     try:
-        engine = create_engine(settings.test_database_url)
+        engine = create_engine(target_url)
     except Exception as exc:
         print(f"数据库连接配置错误: {exc}", file=sys.stderr)
         return 2

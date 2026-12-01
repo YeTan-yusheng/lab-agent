@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: lab_agent
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      APP_ENV: development
+      DATABASE_URL: mysql+pymysql://root:root@127.0.0.1:3306/lab_agent?charset=utf8mb4
+      TEST_DATABASE_URL: mysql+pymysql://root:root@127.0.0.1:3306/lab_agent_test?charset=utf8mb4
+      JWT_SECRET_KEY: ci-only-secret-key-please-change-in-production
+      JWT_EXPIRE_HOURS: "24"
+      JWT_ALGORITHM: HS256
+      LLM_API_KEY: ci-placeholder
+      LLM_BASE_URL: http://127.0.0.1:1
+      LLM_MODEL: ci-placeholder
+      SEED_DEFAULT_PASSWORD: "123456"
+      LOG_LEVEL: INFO
+      LOG_FORMAT: text
+      LOG_COLOR: "false"
+      LOG_TO_FILE: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: Create test database
+        working-directory: backend
+        run: |
+          python - <<'PY'
+          import pymysql
+          conn = pymysql.connect(host="127.0.0.1", user="root", password="root")
+          with conn.cursor() as cursor:
+              cursor.execute(
+                  "CREATE DATABASE IF NOT EXISTS lab_agent_test "
+                  "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+              )
+          conn.commit()
+          conn.close()
+          PY
+
+      - name: Migrate main and test databases
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          alembic -x target=test upgrade head
+
+      - name: Seed main database for migration test
+        working-directory: backend
+        run: python scripts/seed.py --target main --with-demo-data
+
+      - name: Run backend tests
+        working-directory: backend
+        run: pytest -q
+
+      - name: Run MySQL concurrency tests
+        working-directory: backend
+        env:
+          RUN_MYSQL_CONCURRENCY: "1"
+        run: pytest tests/test_reservation_concurrency.py -q
+
+      - name: Check migrations
+        working-directory: backend
+        run: |
+          alembic check
+          alembic -x target=test check
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test -- --run
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build -t lab-agent-backend ./backend
+
+      - name: Build frontend image
+        run: docker build -t lab-agent-frontend ./frontend
