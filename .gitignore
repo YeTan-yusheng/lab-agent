@@ -113,7 +113,14 @@ serverless/
 .aws-sam/
 checkpoints.db*
 
+# 数据目录默认忽略；知识库语料（md/docx/pdf）需要纳入版本管理
 data/
+!backend/data/
+backend/data/*
+!backend/data/kb/
+!backend/data/kb/**
+# 上传的原文不进版本库，只保留内置语料
+backend/data/kb/uploads/
 .workbuddy/
 uploads/
 *.sql
