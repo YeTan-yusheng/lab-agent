@@ -26,6 +26,7 @@ from app.core.response import PageResponse
 from app.core.permissions import RoleProfile, validate_roles
 from app.services.audit_service import add_success_audit, write_failed_audit
 from app.models.process_audit import ActionType
+from app.models.kb_document import KbDocument
 
 logger = logging.getLogger(__name__)
 
@@ -335,6 +336,12 @@ def delete_user(request: Request, db: Session, user_id: int, current_user: User)
                 )
             )
             db.execute(delete(Reservation).where(Reservation.id.in_(reservation_ids)))
+
+        db.execute(
+            update(KbDocument)
+            .where(KbDocument.uploaded_by == user_id)
+            .values(uploaded_by=None)
+        )
 
         db.delete(user)
         db.flush()
