@@ -80,7 +80,8 @@ import {
   Tickets,
   Checked,
   ChatDotRound,
-  Bell
+  Bell,
+  Collection
 } from '@element-plus/icons-vue'
 import router from '@/router'
 import { useUser } from '@/utils/user'
@@ -148,6 +149,12 @@ const menus = [
     path: '/manager/equ',
     icon: Setting,
     capability: Capability.MANAGE_RESOURCES
+  },
+  {
+    label: '知识库',
+    path: '/manager/knowledge-base',
+    icon: Collection,
+    capability: Capability.MANAGE_KB
   },
   {
     label: '用户管理',

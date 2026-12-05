@@ -1,0 +1,108 @@
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.permissions import Capability
+from app.core.response import Response
+from app.dependencies.auth import require_capability
+from app.models.user import User
+from app.schemas.kb import KbUpdateRequest
+from app.services import kb_document_service
+
+router = APIRouter(prefix="/kb/documents", tags=["知识库管理"])
+
+
+@router.get("")
+def get_kb_document_list(
+    page: int = Query(default=1, ge=1, description="页码"),
+    page_size: int = Query(default=10, ge=1, le=100, description="每页数量"),
+    keywords: str | None = Query(default=None, max_length=100),
+    status: int | None = Query(default=None, ge=0, le=2),
+    index_status: int | None = Query(default=None, ge=0, le=3),
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_document_service.get_document_page_list(
+        db, page, page_size, keywords, status, index_status
+    )
+    return Response.success(data=result)
+
+
+@router.post("")
+def create_kb_document(
+    request: Request,
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None, max_length=200),
+    status: int = Form(default=1, ge=0, le=2),
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_document_service.create_document(
+        db,
+        current_user,
+        file,
+        title=title,
+        status=status,
+        request_id=request.state.request_id,
+    )
+    return Response.success(data=result)
+
+
+@router.get("/{document_id}")
+def get_kb_document(
+    document_id: int,
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_document_service.get_document(db, document_id)
+    return Response.success(data=result)
+
+
+@router.put("/{document_id}")
+def update_kb_document(
+    document_id: int,
+    payload: KbUpdateRequest,
+    request: Request,
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_document_service.update_document(
+        db,
+        current_user,
+        document_id,
+        payload,
+        request_id=request.state.request_id,
+    )
+    return Response.success(data=result)
+
+
+@router.delete("/{document_id}")
+def delete_kb_document(
+    document_id: int,
+    request: Request,
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    kb_document_service.delete_document(
+        db,
+        current_user,
+        document_id,
+        request_id=request.state.request_id,
+    )
+    return Response.success(message="删除成功")
+
+
+@router.post("/{document_id}/reindex")
+def reindex_kb_document(
+    document_id: int,
+    request: Request,
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_document_service.reindex_document(
+        db,
+        current_user,
+        document_id,
+        request_id=request.state.request_id,
+    )
+    return Response.success(message="已加入重新索引队列", data=result)

@@ -86,6 +86,14 @@ const router = createRouter({
           }
         },
         {
+          path: 'knowledge-base',
+          name: 'KnowledgeBase',
+          component: () => import('@/views/KnowledgeBase.vue'),
+          meta: {
+            requiredCapabilities: [Capability.MANAGE_KB]
+          }
+        },
+        {
           path: 'ai-chat',
           name: 'AiChat',
           component: () => import('@/views/AiChat.vue'),

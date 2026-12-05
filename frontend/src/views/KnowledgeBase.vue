@@ -1,0 +1,268 @@
+<template>
+  <div>
+    <el-card>
+      <template #header>
+        <div style="font-size: 16px; font-weight: bold">知识库管理</div>
+      </template>
+
+      <div style="margin-bottom: 10px">
+        <el-input
+          v-model="params.keywords"
+          placeholder="请输入标题或来源查询"
+          style="width: 240px; margin-right: 8px"
+          clearable
+          @keyup.enter="handleSearch"
+          @clear="handleSearch"
+        />
+        <el-select
+          v-model="params.status"
+          placeholder="文档状态"
+          clearable
+          style="width: 130px; margin-right: 8px"
+          @change="handleSearch"
+        >
+          <el-option label="草稿" :value="0" />
+          <el-option label="启用" :value="1" />
+          <el-option label="停用" :value="2" />
+        </el-select>
+        <el-select
+          v-model="params.index_status"
+          placeholder="索引状态"
+          clearable
+          style="width: 130px; margin-right: 8px"
+          @change="handleSearch"
+        >
+          <el-option label="待索引" :value="0" />
+          <el-option label="索引中" :value="1" />
+          <el-option label="就绪" :value="2" />
+          <el-option label="失败" :value="3" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button :icon="Refresh" @click="handleReset">重置</el-button>
+        <el-button type="success" :icon="Upload" @click="openUpload">上传文档</el-button>
+      </div>
+
+      <el-table
+        :header-cell-style="{ backgroundColor: '#f5f7fa', color: '#333' }"
+        :data="tableData"
+        style="width: 100%"
+        v-loading="loading"
+      >
+        <el-table-column prop="title" label="标题" min-width="160" />
+        <el-table-column prop="source_name" label="来源" min-width="160" />
+        <el-table-column prop="version" label="版本" width="70" />
+        <el-table-column prop="status" label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag :type="statusTagType(row.status)">
+              {{ statusText(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="index_status" label="索引状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="indexStatusTagType(row.index_status)">
+              {{ indexStatusText(row.index_status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="chunk_count" label="分块数" width="80" />
+        <el-table-column prop="index_error" label="失败原因" min-width="150">
+          <template #default="{ row }">
+            {{ row.index_error || '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="update_time" label="更新时间" width="170">
+          <template #default="{ row }">
+            {{ formatTime(row.update_time) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="250">
+          <template #default="{ row }">
+            <el-button type="primary" text bg @click="toggleStatus(row)">
+              {{ row.status === 1 ? '停用' : '启用' }}
+            </el-button>
+            <el-button type="warning" text bg @click="handleReindex(row)"> 重新索引 </el-button>
+            <el-button type="danger" text bg @click="handleDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div style="margin-top: 10px; display: flex; justify-content: flex-end">
+        <el-pagination
+          v-model:current-page="params.page"
+          v-model:page-size="params.page_size"
+          :total="total"
+          background
+          layout="total, prev, pager, next"
+          @current-change="load"
+        />
+      </div>
+    </el-card>
+
+    <el-dialog v-model="dialogVisible" title="上传知识库文档" width="500">
+      <el-form :model="form" label-width="70px" style="padding-top: 10px">
+        <el-form-item label="文件">
+          <el-upload
+            :auto-upload="false"
+            :limit="1"
+            :file-list="fileList"
+            :on-change="handleFileChange"
+            :on-remove="handleFileRemove"
+            accept=".md,.txt,.pdf,.docx"
+            drag
+          >
+            <el-icon class="el-icon--upload"><upload-filled /></el-icon>
+            <div>拖拽文件到此处或<em>点击上传</em></div>
+
+            <div style="color: #909399; font-size: 12px; line-height: 18px; margin-left: 8px">
+              支持 md、txt、pdf、docx，单文件不超过 10 MB
+            </div>
+          </el-upload>
+        </el-form-item>
+        <el-form-item label="标题">
+          <el-input v-model="form.title" maxlength="200" placeholder="默认使用文件名" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-radio-group v-model="form.status">
+            <el-radio :value="1">启用</el-radio>
+            <el-radio :value="0">草稿</el-radio>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="formLoading" @click="submitUpload"> 上传 </el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Refresh, Search, UploadFilled, Upload } from '@element-plus/icons-vue'
+import {
+  deleteKbDocument,
+  getKbDocumentPageList,
+  reindexKbDocument,
+  updateKbDocument,
+  uploadKbDocument
+} from '@/api/kb'
+import { usePagination } from '@/composables/usePagination'
+
+const { params, total, setTotal } = usePagination(
+  { keywords: '', status: undefined, index_status: undefined },
+  { pageSizeKey: 'page_size' }
+)
+const loading = ref(false)
+const tableData = ref([])
+const dialogVisible = ref(false)
+const formLoading = ref(false)
+const fileList = ref([])
+const selectedFile = ref(null)
+const form = reactive({ title: '', status: 1 })
+
+const statusText = (value) => ({ 0: '草稿', 1: '启用', 2: '停用' })[value] || value
+const statusTagType = (value) => ({ 0: 'info', 1: 'success', 2: 'warning' })[value] || 'info'
+const indexStatusText = (value) =>
+  ({ 0: '待索引', 1: '索引中', 2: '就绪', 3: '失败' })[value] || value
+const indexStatusTagType = (value) =>
+  ({ 0: 'info', 1: 'warning', 2: 'success', 3: 'danger' })[value] || 'info'
+
+const formatTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 19) : '-')
+
+async function load() {
+  loading.value = true
+  try {
+    const query = { ...params }
+    if (query.status === '' || query.status === null) delete query.status
+    if (query.index_status === '' || query.index_status === null) {
+      delete query.index_status
+    }
+    const res = await getKbDocumentPageList(query)
+    tableData.value = res.data.list
+    setTotal(res.data.total)
+  } finally {
+    loading.value = false
+  }
+}
+
+function handleSearch() {
+  params.page = 1
+  load()
+}
+
+function handleReset() {
+  params.keywords = ''
+  params.status = undefined
+  params.index_status = undefined
+  params.page = 1
+  load()
+}
+
+function openUpload() {
+  form.title = ''
+  form.status = 1
+  fileList.value = []
+  selectedFile.value = null
+  dialogVisible.value = true
+}
+
+function handleFileChange(file, files) {
+  selectedFile.value = file.raw || null
+  fileList.value = files.slice(-1)
+}
+
+function handleFileRemove() {
+  selectedFile.value = null
+  fileList.value = []
+}
+
+async function submitUpload() {
+  if (!selectedFile.value) {
+    ElMessage.warning('请选择文件')
+    return
+  }
+  formLoading.value = true
+  try {
+    const data = new FormData()
+    data.append('file', selectedFile.value)
+    if (form.title.trim()) data.append('title', form.title.trim())
+    data.append('status', String(form.status))
+    await uploadKbDocument(data)
+    ElMessage.success('上传成功，等待索引')
+    dialogVisible.value = false
+    await load()
+  } finally {
+    formLoading.value = false
+  }
+}
+
+async function toggleStatus(row) {
+  const nextStatus = row.status === 1 ? 2 : 1
+  await updateKbDocument(row.id, { status: nextStatus })
+  ElMessage.success(nextStatus === 1 ? '已启用' : '已停用')
+  await load()
+}
+
+async function handleReindex(row) {
+  await reindexKbDocument(row.id)
+  ElMessage.success('已加入重新索引队列')
+  await load()
+}
+
+async function handleDelete(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除知识库文档 [${row.title}] ？`, '确认删除', {
+      type: 'warning'
+    })
+    await deleteKbDocument(row.id)
+    ElMessage.success('删除成功')
+    await load()
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') throw error
+  }
+}
+
+load()
+</script>
