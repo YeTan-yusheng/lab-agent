@@ -18,7 +18,12 @@ from app.core.response import PageResponse
 from app.models.kb_chunk import KbChunk
 from app.models.kb_document import KbDocument
 from app.models.user import User
-from app.schemas.kb import KbDocumentResponse, KbUpdateRequest
+from app.schemas.kb import (
+    KbBatchUploadError,
+    KbBatchUploadResponse,
+    KbDocumentResponse,
+    KbUpdateRequest,
+)
 from app.core.kb_parser import (
     MAX_KB_FILE_SIZE,
     SUPPORTED_KB_EXTENSIONS,
@@ -31,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 KB_UPLOAD_DIR = BASE_DIR / "data" / "kb" / "uploads"
 READ_CHUNK_SIZE = 1024 * 1024
+MAX_BATCH_UPLOAD_FILES = 10
 
 
 def _require_manage_kb(user: User) -> None:
@@ -325,6 +331,55 @@ def create_document(
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+
+
+def create_documents(
+    db: Session,
+    current_user: User,
+    files: list[UploadFile],
+    *,
+    status: int = KbDocumentStatus.ACTIVE,
+    request_id: str | None = None,
+) -> KbBatchUploadResponse:
+    _require_manage_kb(current_user)
+    _validate_status(int(status))
+    if not files:
+        raise BusinessException(code=422, message="请选择至少一个文件")
+    if len(files) > MAX_BATCH_UPLOAD_FILES:
+        raise BusinessException(
+            code=422,
+            message=f"单次最多上传 {MAX_BATCH_UPLOAD_FILES} 个文件",
+        )
+
+    items: list[KbDocumentResponse] = []
+    errors: list[KbBatchUploadError] = []
+    for file in files:
+        try:
+            items.append(
+                create_document(
+                    db,
+                    current_user,
+                    file,
+                    status=status,
+                    request_id=request_id,
+                )
+            )
+        except BusinessException as exc:
+            errors.append(
+                KbBatchUploadError(
+                    source_name=file.filename or "",
+                    code=exc.code,
+                    message=exc.message,
+                )
+            )
+
+    return KbBatchUploadResponse(
+        total=len(files),
+        succeeded=len(items),
+        failed=len(errors),
+        items=items,
+        errors=errors,
+    )
 
 
 def update_document(

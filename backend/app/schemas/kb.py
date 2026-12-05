@@ -21,6 +21,20 @@ class KbDocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class KbBatchUploadError(BaseModel):
+    source_name: str
+    code: int
+    message: str
+
+
+class KbBatchUploadResponse(BaseModel):
+    total: int
+    succeeded: int
+    failed: int
+    items: list[KbDocumentResponse] = Field(default_factory=list)
+    errors: list[KbBatchUploadError] = Field(default_factory=list)
+
+
 class KbUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200, description="文档标题")
     status: int | None = Field(

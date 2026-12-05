@@ -221,6 +221,54 @@ def test_update_rejects_null_status(db, upload_root):
     assert exc.value.code == 422
 
 
+def test_batch_upload_returns_per_file_results(db, upload_root):
+    admin = _user(db)
+
+    result = kb_document_service.create_documents(
+        db,
+        admin,
+        [
+            _upload("规则一.md", b"# one"),
+            _upload("规则二.md", b"# two"),
+        ],
+    )
+
+    assert result.total == 2
+    assert result.succeeded == 2
+    assert result.failed == 0
+    assert {item.source_name for item in result.items} == {"规则一.md", "规则二.md"}
+
+
+def test_batch_upload_keeps_successful_files_when_one_fails(db, upload_root):
+    admin = _user(db)
+    kb_document_service.create_document(db, admin, _upload("规则.md", b"# same"))
+
+    result = kb_document_service.create_documents(
+        db,
+        admin,
+        [
+            _upload("规则.md", b"# same"),
+            _upload("新规则.md", b"# new"),
+        ],
+    )
+
+    assert result.total == 2
+    assert result.succeeded == 1
+    assert result.failed == 1
+    assert result.items[0].source_name == "新规则.md"
+    assert result.errors[0].source_name == "规则.md"
+    assert result.errors[0].code == 409
+
+
+def test_batch_upload_rejects_more_than_ten_files(db, upload_root):
+    admin = _user(db)
+    files = [_upload(f"规则{i}.md", f"# {i}".encode()) for i in range(11)]
+
+    with pytest.raises(BusinessException) as exc:
+        kb_document_service.create_documents(db, admin, files)
+    assert exc.value.code == 422
+
+
 def test_update_list_and_delete_document(db, upload_root):
     admin = _user(db)
     created = kb_document_service.create_document(
@@ -304,6 +352,34 @@ def test_student_cannot_upload_knowledge_document(db, upload_root):
             db, student, _upload("规则.md", b"# rules")
         )
     assert exc.value.code == 403
+
+
+def test_kb_batch_api(client, db, upload_root):
+    _user(db, username="kb_batch_admin")
+    headers = _login(client, "kb_batch_admin")
+
+    response = client.post(
+        "/api/kb/documents/batch",
+        headers=headers,
+        files=[
+            ("files", ("规则一.md", b"# one", "text/markdown")),
+            ("files", ("规则二.md", b"# two", "text/markdown")),
+        ],
+        data={"status": "1"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["data"]
+    assert payload["total"] == 2
+    assert payload["succeeded"] == 2
+    assert payload["failed"] == 0
+    assert {item["source_name"] for item in payload["items"]} == {
+        "规则一.md",
+        "规则二.md",
+    }
+
+    listing = client.get("/api/kb/documents", headers=headers)
+    assert listing.json()["data"]["total"] == 2
 
 
 def test_kb_api_permissions_and_upload(client, db, upload_root):

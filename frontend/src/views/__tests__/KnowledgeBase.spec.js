@@ -6,6 +6,7 @@ import { resourceStubs } from '@/views/__tests__/resourceStubs'
 const api = vi.hoisted(() => ({
   getKbDocumentPageList: vi.fn(),
   uploadKbDocument: vi.fn(),
+  uploadKbDocumentsBatch: vi.fn(),
   updateKbDocument: vi.fn(),
   deleteKbDocument: vi.fn(),
   reindexKbDocument: vi.fn()
@@ -26,11 +27,21 @@ import KnowledgeBase from '@/views/KnowledgeBase.vue'
 
 const UploadStub = {
   props: ['onChange', 'onRemove', 'fileList', 'limit', 'autoUpload', 'accept'],
-  template: '<button class="pick-file" type="button" @click="pick">选择文件</button>',
+  template:
+    '<div><button class="pick-file" type="button" @click="pick">选择文件</button><button class="pick-multiple" type="button" @click="pickMultiple">选择多个</button></div>',
   methods: {
     pick() {
       const raw = new File(['# rules'], '规则.md', { type: 'text/markdown' })
       this.$props.onChange({ raw }, [{ raw, name: '规则.md' }])
+    },
+    pickMultiple() {
+      const first = new File(['# one'], '规则一.md', { type: 'text/markdown' })
+      const second = new File(['# two'], '规则二.md', { type: 'text/markdown' })
+      const files = [
+        { raw: first, name: '规则一.md' },
+        { raw: second, name: '规则二.md' }
+      ]
+      this.$props.onChange(files[0], files)
     }
   }
 }
@@ -70,6 +81,9 @@ describe('KnowledgeBase 知识库管理页', () => {
       data: { list: [row], total: 1 }
     })
     api.uploadKbDocument.mockResolvedValue({ data: {} })
+    api.uploadKbDocumentsBatch.mockResolvedValue({
+      data: { succeeded: 2, failed: 0, total: 2, items: [], errors: [] }
+    })
     api.updateKbDocument.mockResolvedValue({ data: {} })
     api.deleteKbDocument.mockResolvedValue({ data: null })
     api.reindexKbDocument.mockResolvedValue({ data: {} })
@@ -102,6 +116,28 @@ describe('KnowledgeBase 知识库管理页', () => {
     expect(formData.get('title')).toBe('新规则')
     expect(formData.get('status')).toBe('1')
     expect(formData.get('file').name).toBe('规则.md')
+  })
+
+  it('uploads multiple files through the batch endpoint', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await findButton(wrapper, '上传文档').trigger('click')
+    await nextTick()
+    await wrapper.find('.pick-multiple').trigger('click')
+    await nextTick()
+    expect(wrapper.find('input[placeholder="默认使用文件名"]').exists()).toBe(false)
+
+    await findButton(wrapper, '上传').trigger('click')
+    await flushPromises()
+
+    expect(api.uploadKbDocumentsBatch).toHaveBeenCalledTimes(1)
+    expect(api.uploadKbDocument).not.toHaveBeenCalled()
+    const formData = api.uploadKbDocumentsBatch.mock.calls[0][0]
+    const files = formData.getAll('files')
+    expect(files).toHaveLength(2)
+    expect(files.map((file) => file.name)).toEqual(['规则一.md', '规则二.md'])
+    expect(formData.get('status')).toBe('1')
   })
 
   it('toggles status and triggers reindex', async () => {

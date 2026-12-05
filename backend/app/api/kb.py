@@ -48,6 +48,24 @@ def create_kb_document(
     return Response.success(data=result)
 
 
+@router.post("/batch")
+def create_kb_documents_batch(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    status: int = Form(default=1, ge=0, le=2),
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_document_service.create_documents(
+        db,
+        current_user,
+        files,
+        status=status,
+        request_id=request.state.request_id,
+    )
+    return Response.success(data=result)
+
+
 @router.get("/{document_id}")
 def get_kb_document(
     document_id: int,

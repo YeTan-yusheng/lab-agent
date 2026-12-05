@@ -102,24 +102,28 @@
     <el-dialog v-model="dialogVisible" title="上传知识库文档" width="500">
       <el-form :model="form" label-width="70px" style="padding-top: 10px">
         <el-form-item label="文件">
-          <el-upload
-            :auto-upload="false"
-            :limit="1"
-            :file-list="fileList"
-            :on-change="handleFileChange"
-            :on-remove="handleFileRemove"
-            accept=".md,.txt,.pdf,.docx"
-            drag
-          >
-            <el-icon class="el-icon--upload"><upload-filled /></el-icon>
-            <div>拖拽文件到此处或<em>点击上传</em></div>
+          <div @drop.capture="rejectDirectoryDrop">
+            <el-upload
+              :auto-upload="false"
+              multiple
+              :limit="10"
+              :file-list="fileList"
+              :on-change="handleFileChange"
+              :on-remove="handleFileRemove"
+              :on-exceed="handleExceed"
+              accept=".md,.txt,.pdf,.docx"
+              drag
+            >
+              <el-icon class="el-icon--upload"><upload-filled /></el-icon>
+              <div>拖拽文件到此处或<em>点击上传</em></div>
 
-            <div style="color: #909399; font-size: 12px; line-height: 18px; margin-left: 8px">
-              支持 md、txt、pdf、docx，单文件不超过 10 MB
-            </div>
-          </el-upload>
+              <div style="color: #909399; font-size: 12px; line-height: 18px; margin-left: 8px">
+                支持 md、txt、pdf、docx，单文件不超过 10 MB，最多 10 个文件
+              </div>
+            </el-upload>
+          </div>
         </el-form-item>
-        <el-form-item label="标题">
+        <el-form-item v-if="selectedFiles.length <= 1" label="标题">
           <el-input v-model="form.title" maxlength="200" placeholder="默认使用文件名" />
         </el-form-item>
         <el-form-item label="状态">
@@ -146,7 +150,8 @@ import {
   getKbDocumentPageList,
   reindexKbDocument,
   updateKbDocument,
-  uploadKbDocument
+  uploadKbDocument,
+  uploadKbDocumentsBatch
 } from '@/api/kb'
 import { usePagination } from '@/composables/usePagination'
 
@@ -159,7 +164,7 @@ const tableData = ref([])
 const dialogVisible = ref(false)
 const formLoading = ref(false)
 const fileList = ref([])
-const selectedFile = ref(null)
+const selectedFiles = ref([])
 const form = reactive({ title: '', status: 1 })
 
 const statusText = (value) => ({ 0: '草稿', 1: '启用', 2: '停用' })[value] || value
@@ -204,33 +209,68 @@ function openUpload() {
   form.title = ''
   form.status = 1
   fileList.value = []
-  selectedFile.value = null
+  selectedFiles.value = []
   dialogVisible.value = true
 }
 
 function handleFileChange(file, files) {
-  selectedFile.value = file.raw || null
-  fileList.value = files.slice(-1)
+  fileList.value = files
+  selectedFiles.value = files.map((item) => item.raw).filter(Boolean)
 }
 
-function handleFileRemove() {
-  selectedFile.value = null
-  fileList.value = []
+function handleFileRemove(file, files) {
+  fileList.value = files
+  selectedFiles.value = files.map((item) => item.raw).filter(Boolean)
+}
+
+function handleExceed() {
+  ElMessage.warning('单次最多上传 10 个文件')
+}
+
+function rejectDirectoryDrop(event) {
+  const items = Array.from(event.dataTransfer?.items || [])
+  const containsDirectory = items.some((item) => {
+    const entry = item.webkitGetAsEntry?.()
+    return entry?.isDirectory
+  })
+
+  if (containsDirectory) {
+    event.preventDefault()
+    event.stopPropagation()
+    ElMessage.warning('不支持拖拽文件夹，请选择文件')
+  }
 }
 
 async function submitUpload() {
-  if (!selectedFile.value) {
+  if (!selectedFiles.value.length) {
     ElMessage.warning('请选择文件')
     return
   }
   formLoading.value = true
   try {
-    const data = new FormData()
-    data.append('file', selectedFile.value)
-    if (form.title.trim()) data.append('title', form.title.trim())
-    data.append('status', String(form.status))
-    await uploadKbDocument(data)
-    ElMessage.success('上传成功，等待索引')
+    if (selectedFiles.value.length === 1) {
+      const data = new FormData()
+      data.append('file', selectedFiles.value[0])
+      if (form.title.trim()) data.append('title', form.title.trim())
+      data.append('status', String(form.status))
+      try {
+        await uploadKbDocument(data)
+        ElMessage.success('上传成功，等待索引')
+      } catch {}
+    } else {
+      const data = new FormData()
+      selectedFiles.value.forEach((file) => data.append('files', file))
+      data.append('status', String(form.status))
+      try {
+        const res = await uploadKbDocumentsBatch(data)
+        const result = res.data
+        if (result.failed) {
+          ElMessage.warning(`上传完成：成功 ${result.succeeded} 个，失败 ${result.failed} 个`)
+        } else {
+          ElMessage.success(`上传成功 ${result.succeeded} 个文件，等待索引`)
+        }
+      } catch {}
+    }
     dialogVisible.value = false
     await load()
   } finally {

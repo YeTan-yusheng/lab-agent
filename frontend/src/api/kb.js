@@ -23,6 +23,14 @@ export function uploadKbDocument(data) {
   })
 }
 
+export function uploadKbDocumentsBatch(data) {
+  return request({
+    url: '/api/kb/documents/batch',
+    method: 'post',
+    data
+  })
+}
+
 export function updateKbDocument(documentId, data) {
   return request({
     url: `/api/kb/documents/${documentId}`,
