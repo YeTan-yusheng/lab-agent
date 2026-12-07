@@ -17,6 +17,22 @@ class Settings(BaseSettings):
     llm_api_key: str
     llm_base_url: str
     llm_model: str
+    # embedding配置（未启用索引时可留空，U2 索引工厂在使用时校验）
+    embedding_backend: str = "openai_compatible"
+    embedding_api_key: str | None = None
+    embedding_base_url: str | None = None
+    embedding_model: str = "text-embedding-v4"
+    embedding_dim: int = 1024
+    embedding_batch_size: int = 16
+    embedding_timeout_seconds: int = 10
+    embedding_max_retries: int = 2
+    # Chroma配置
+    chroma_db_path: str = str(BASE_DIR / "data" / "chroma")
+    chroma_collection_name: str = "lab_kb_v4_1024"
+    # 知识库索引配置
+    kb_index_interval_seconds: int = 30
+    kb_index_batch_size: int = 10
+    kb_index_max_minutes: int = 10
     # 种子数据
     app_env: str = "development"
     seed_default_password: str | None = None
@@ -70,3 +86,12 @@ ALLOWED_EXTENSIONS = {
     ".xlsx",
     ".zip",
 }
+
+CHUNK_SIZE = 512
+CHUNK_MAX_SIZE = 800
+CHUNK_MIN_SIZE = 50
+CHUNK_OVERLAP = 80
+SEPARATORS = ["\n\n", "\n", "。", "，", " ", ""]
+
+KB_DIR = BASE_DIR / "data" / "kb"
+CHROMA_DIR = BASE_DIR / "data" / "chroma"

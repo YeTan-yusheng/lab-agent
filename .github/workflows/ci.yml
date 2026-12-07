@@ -32,6 +32,16 @@ jobs:
       LLM_API_KEY: ci-placeholder
       LLM_BASE_URL: http://127.0.0.1:1
       LLM_MODEL: ci-placeholder
+      EMBEDDING_BACKEND: openai_compatible
+      EMBEDDING_API_KEY: ci-placeholder
+      EMBEDDING_BASE_URL: http://127.0.0.1:1
+      EMBEDDING_MODEL: text-embedding-v4
+      EMBEDDING_DIM: "1024"
+      CHROMA_DB_PATH: ./data/chroma
+      CHROMA_COLLECTION_NAME: lab_kb_v4_1024
+      KB_INDEX_INTERVAL_SECONDS: "30"
+      KB_INDEX_BATCH_SIZE: "10"
+      KB_INDEX_MAX_MINUTES: "10"
       SEED_DEFAULT_PASSWORD: "123456"
       LOG_LEVEL: INFO
       LOG_FORMAT: text

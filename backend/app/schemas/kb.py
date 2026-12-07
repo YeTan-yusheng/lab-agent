@@ -46,3 +46,12 @@ class KbUpdateRequest(BaseModel):
         if self.title is None and self.status is None:
             raise ValueError("至少提供 title 或 status")
         return self
+
+
+class KbChunk(BaseModel):
+    content: str
+    chunk_index: int
+    heading: str
+    char_start: int
+    char_end: int
+    token_count: int

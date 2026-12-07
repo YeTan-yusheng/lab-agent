@@ -75,6 +75,7 @@ def _extract_docx(path: Path) -> str:
 
 
 def parse_document(path: str | Path) -> str:
+    """解析知识库文件内容"""
     file_path = Path(path)
     suffix = file_path.suffix.lower()
     if suffix in {".md", ".txt"}:

@@ -1,9 +1,6 @@
 import chromadb
 from chromadb.api.models.Collection import Collection
-from app.config import BASE_DIR
-
-KB_DIR = BASE_DIR / "data" / "kb"
-CHROMA_DIR = BASE_DIR / "data" / "chroma"
+from app.config import KB_DIR, CHROMA_DIR
 
 _collection = None
 
