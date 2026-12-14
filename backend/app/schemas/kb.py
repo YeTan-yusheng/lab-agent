@@ -48,10 +48,20 @@ class KbUpdateRequest(BaseModel):
         return self
 
 
-class KbChunk(BaseModel):
+class ChunkDraft(BaseModel):
     content: str
     chunk_index: int
     heading: str
     char_start: int
     char_end: int
     token_count: int
+
+
+class DocumentIndexResponse(BaseModel):
+    document_id: int
+    chunk_count: int = 0
+    duration_ms: int = 0
+    request_id: str | None = None
+    found: bool = True
+    index_status: int | None = None
+    index_error: str | None = None

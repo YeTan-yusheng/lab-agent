@@ -1,8 +1,24 @@
-from pathlib import Path
+import hashlib
+import time
 import chromadb
 import logging
+from pathlib import Path
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
+from datetime import datetime
 
-from app.services.kb_embedding import EmbeddingDimError, EmbeddingService
+from app.services.kb_embedding import (
+    EmbeddingDimError,
+    EmbeddingError,
+    EmbeddingService,
+)
+from app.models.kb_document import KbDocument
+from app.models.kb_chunk import KbChunk
+from app.core.kb_parser import KbParseError, parse_document
+from app.core.kb_chunker import split_text
+from app.schemas.kb import DocumentIndexResponse
+from app.config import BASE_DIR
+from app.core.kb_lifecycle import KbIndexStatus
 
 logger = logging.getLogger(__name__)
 
@@ -182,3 +198,248 @@ def build_vector_store(
         embedding_model=embedding_model,
         embedding_dim=embedding_dim,
     )
+
+
+def _generate_unique_embedding_id(
+    document_id: int, chunk_index: int, content: str
+) -> str:
+    """生成确定的唯一向量ID"""
+    digest = hashlib.sha256()
+    content = f"{document_id}-{chunk_index}:{content}"
+    digest.update(content.encode("utf-8"))
+    return digest.hexdigest()[:32]  # 取前32位作为唯一ID
+
+
+def _validate_path(value: str | None, root_dir: str | Path = BASE_DIR) -> Path:
+    """校验路径对应的是文件"""
+    if (
+        value is None
+        or str(value).strip() == ""
+        or root_dir is None
+        or str(root_dir).strip() == ""
+    ):
+        raise FileNotFoundError("路径不能为空")
+    try:
+        base_path = Path(root_dir).resolve()
+        value_path = Path(value).expanduser()
+        candidate = value_path if value_path.is_absolute() else base_path / value_path
+        document_path = candidate.resolve(strict=True)
+        document_path.relative_to(base_path)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise FileNotFoundError("路径无效、文件不存在或不在允许目录内") from exc
+
+    if not document_path.is_file():
+        raise FileNotFoundError("路径不是文件")
+
+    return document_path
+
+
+def _sanitize_index_error(exc: Exception) -> str:
+    """错误脱敏"""
+    if isinstance(exc, OSError):
+        return "原文件不存在或无法读取"
+    elif isinstance(
+        exc, (KbParseError, EmbeddingError, EmbeddingDimError, ChromaVectorStoreError)
+    ):
+        message = " ".join(str(exc).split())
+        return message[:500] if message else "索引处理失败，请查看服务端日志"
+    else:
+        return "索引处理失败，请查看服务端日志"
+
+
+def _mark_index_failed(
+    db: Session, document_id: int, error_message: str, clear_chunk: bool
+):
+    """标记索引失败"""
+    db.rollback()
+    try:
+        document = db.execute(
+            select(KbDocument).where(KbDocument.id == document_id)
+        ).scalar_one_or_none()
+        if document is None:
+            return
+        document.index_status = KbIndexStatus.FAILED
+        document.index_error = error_message
+        if clear_chunk:
+            document.chunk_count = 0
+            document.indexed_at = None
+            db.execute(delete(KbChunk).where(KbChunk.document_id == document_id))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception(f"数据库异常-{exc}")
+        raise
+
+
+def index_document(
+    db: Session,
+    document_id: int,
+    embedding_service: EmbeddingService,
+    vector_store: ChromaVectorStore,
+    now: datetime | None = None,
+    request_id: str | None = None,
+    root_dir: str | Path | None = None,
+) -> DocumentIndexResponse:
+    """索引文档向量"""
+    stage = "index_document_start"
+    chroma_written = False  # 是否成功写入Chroma数据库
+
+    start_time = time.perf_counter()
+    document = db.execute(
+        select(KbDocument).where(KbDocument.id == document_id)
+    ).scalar_one_or_none()
+    if document is None:
+        return DocumentIndexResponse(
+            document_id=document_id,
+            chunk_count=0,
+            duration_ms=int(round((time.perf_counter() - start_time) * 1000)),
+            request_id=request_id,
+            found=False,
+        )
+
+    path = document.file_path
+    title = document.title if document.title else ""
+    source_name = document.source_name if document.source_name else ""
+
+    try:
+        stage = "validate_path"
+        document_path = _validate_path(
+            path, root_dir if root_dir is not None else BASE_DIR
+        )
+
+        stage = "parse_document"
+        normalize_text = parse_document(document_path)
+
+        stage = "split_text"
+        chunks = split_text(normalize_text, title)
+
+        if len(chunks) == 0:
+            stage = "no_chunks"
+            vector_store.delete_document_vectors(document_id)
+            _mark_index_failed(
+                db, document_id, error_message="未生成有效分块", clear_chunk=True
+            )
+            logger.info(f"文档ID '{document_id}' 未生成有效分块，已清空索引状态")
+            return DocumentIndexResponse(
+                document_id=document_id,
+                chunk_count=0,
+                duration_ms=int(round((time.perf_counter() - start_time) * 1000)),
+                request_id=request_id,
+                found=True,
+                index_status=KbIndexStatus.FAILED,
+                index_error="未生成有效分块",
+            )
+
+        embedding_ids = []
+        for chunk in chunks:
+            embedding_ids.append(
+                _generate_unique_embedding_id(
+                    document_id, chunk.chunk_index, chunk.content
+                )
+            )
+        stage = "embedding"
+        embeddings = embedding_service.documents_batch_embedding(
+            [chunk.content for chunk in chunks]
+        )
+
+        stage = "vector_store"
+        vector_store.replace_document_vectors(
+            document_id,
+            embedding_ids,
+            embeddings,
+            documents=[chunk.content for chunk in chunks],
+            metadatas=[
+                {
+                    "document_id": document_id,
+                    "chunk_index": chunk.chunk_index,
+                    "title": title,
+                    "source_name": source_name,
+                    "heading": chunk.heading,
+                }
+                for chunk in chunks
+            ],
+        )
+        chroma_written = True
+        stage = "db_commit"
+        document = db.execute(
+            select(KbDocument).where(KbDocument.id == document_id)
+        ).scalar_one_or_none()
+        if document is None:
+            try:
+                vector_store.delete_document_vectors(document_id)
+            except Exception as inner_exc:
+                logger.warning(
+                    f"文档ID '{document_id}' 索引失败，尝试清理Chroma向量存储时发生异常-{inner_exc}"
+                )
+            return DocumentIndexResponse(
+                document_id=document_id,
+                chunk_count=0,
+                duration_ms=int(round((time.perf_counter() - start_time) * 1000)),
+                request_id=request_id,
+                found=False,
+                index_status=None,
+                index_error=None,
+            )
+
+        db.execute(delete(KbChunk).where(KbChunk.document_id == document_id))
+        db.flush()
+        db.add_all(
+            [
+                KbChunk(
+                    document_id=document_id,
+                    chunk_index=chunk.chunk_index,
+                    content=chunk.content,
+                    heading=chunk.heading,
+                    token_count=chunk.token_count,
+                    embedding_id=embedding_id,
+                    char_start=chunk.char_start,
+                    char_end=chunk.char_end,
+                )
+                for chunk, embedding_id in zip(chunks, embedding_ids, strict=True)
+            ]
+        )
+        db.flush()
+        db.execute(
+            update(KbDocument)
+            .where(KbDocument.id == document_id)
+            .values(
+                index_status=KbIndexStatus.READY,
+                index_error=None,
+                chunk_count=len(chunks),
+                indexed_at=now or datetime.now(),
+            )
+        )
+        db.commit()
+        logger.info(f"文档ID '{document_id}' 的分块数据已保存到数据库，索引状态已更新")
+        return DocumentIndexResponse(
+            document_id=document_id,
+            chunk_count=len(chunks),
+            duration_ms=int(round((time.perf_counter() - start_time) * 1000)),
+            request_id=request_id,
+            found=True,
+            index_status=KbIndexStatus.READY,
+        )
+    except Exception as exc:
+        db.rollback()
+        if chroma_written:
+            try:
+                vector_store.delete_document_vectors(document_id)
+            except Exception as inner_exc:
+                logger.warning(
+                    f"文档ID '{document_id}' 索引失败，尝试清理Chroma向量存储时发生异常-{inner_exc}"
+                )
+        error_message = _sanitize_index_error(exc)
+        logger.exception(
+            f"文档ID '{document_id}' 索引失败，错误信息：{error_message}，错误位置：{stage}，耗时:{int(round((time.perf_counter() - start_time) * 1000))}，request-id:{request_id}"
+        )
+        _mark_index_failed(
+            db, document_id, error_message=error_message, clear_chunk=False
+        )
+        return DocumentIndexResponse(
+            document_id=document_id,
+            chunk_count=0,
+            duration_ms=int(round((time.perf_counter() - start_time) * 1000)),
+            request_id=request_id,
+            index_status=KbIndexStatus.FAILED,
+            index_error=error_message[:500],
+        )

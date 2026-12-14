@@ -27,7 +27,7 @@ def safe_filename(filename: str) -> str:
     return name
 
 
-def normalize_text(text: str) -> str:
+def _normalize_text(text: str) -> str:
     value = text.replace("\r\n", "\n").replace("\r", "\n")
     value = re.sub(r"[ \t]+\n", "\n", value)
     value = re.sub(r"\n{3,}", "\n\n", value)
@@ -91,4 +91,4 @@ def parse_document(path: str | Path) -> str:
         text = _extract_docx(file_path)
     else:
         raise KbParseError("不支持的文件类型")
-    return normalize_text(text)
+    return _normalize_text(text)

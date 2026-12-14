@@ -6,19 +6,19 @@ from app.config import (
     CHUNK_SIZE,
     CHUNK_OVERLAP,
 )
-from app.schemas.kb import KbChunk
+from app.schemas.kb import ChunkDraft
 
 HEADING_RE = re.compile(r"(?m)^(#{1,6})[ \t]+(.*?)[ \t]*$")  # 识别 Markdown 标题
 PARAGRAPH_RE = re.compile(r"\n[ \t]*\n")  # 识别段落
 SENTENCE_RE = re.compile(r"[。！？!?；;]")  # 识别句子结束符
 
 
-def split_text(text: str, title: str | None = None) -> list[KbChunk]:
+def split_text(text: str, title: str | None = None) -> list[ChunkDraft]:
     """把规范化文本切成带绝对位置的知识库 chunk。"""
     if not text or not text.strip():
         return []
 
-    chunks: list[KbChunk] = []
+    chunks: list[ChunkDraft] = []
     for heading, start, end in _split_sections(text, title):
         start, end = _trim(text, start, end)
         if start >= end:
@@ -30,7 +30,7 @@ def split_text(text: str, title: str | None = None) -> list[KbChunk]:
             if not content.strip():
                 continue
             chunks.append(
-                KbChunk(
+                ChunkDraft(
                     content=content,
                     chunk_index=len(chunks),
                     heading=heading,
@@ -70,8 +70,8 @@ def _split_sections(text: str, title: str | None) -> list[tuple[str, int, int]]:
 def _heading_path(stack: list[tuple[int, str]], title: str | None) -> str:
     """返回当前标题路径"""
     if not stack:
-        return title or ""
-    return " - ".join(item for _, item in stack)
+        return title[:255] if title is not None else ""
+    return " - ".join(item for _, item in stack)[:255]
 
 
 def _trim(text: str, start: int, end: int) -> tuple[int, int]:

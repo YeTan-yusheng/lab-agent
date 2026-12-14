@@ -57,6 +57,19 @@ def test_markdown_heading_path():
     assert_chunks_valid(text, chunks)
 
 
+def test_long_heading_is_truncated_to_255_chars():
+    long_heading = "超长标题" * 100
+    text = f"# {long_heading}\n\n正文内容。"
+
+    chunks = split_text(text)
+
+    assert len(chunks) == 1
+    assert chunks[0].heading == long_heading[:255]
+    assert len(chunks[0].heading) == 255
+    assert chunks[0].content == "正文内容。"
+    assert_chunks_valid(text, chunks)
+
+
 def test_offsets_are_unique_for_repeated_content():
     text = "## 标题\n\n" + "重复内容。" * 250
     chunks = split_text(text)
