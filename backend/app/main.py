@@ -13,6 +13,10 @@ from app.core.middleware import RequestContextMiddleware
 from app.services import reservation_service
 from app.services.email_outbox_service import run_email_outbox_scan
 from app.services.email_sender import build_email_sender
+from app.services.kb_index_service import (
+    init_kb_index,
+    run_kb_index_scan,
+)
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -25,6 +29,17 @@ async def lifespan(app: FastAPI):
         build_email_sender(settings) if settings.email_worker_enabled else None
     )
     tasks = [asyncio.create_task(reservation_service.run_expire_scan())]
+
+    init_kb_result = init_kb_index(settings)
+    if init_kb_result is not None:
+        embedding_service, vector_store = init_kb_result
+        tasks.append(
+            asyncio.create_task(
+                run_kb_index_scan(
+                    embedding_service=embedding_service, vector_store=vector_store
+                )
+            )
+        )
     if email_sender is not None:
         tasks.append(asyncio.create_task(run_email_outbox_scan(email_sender)))
     try:

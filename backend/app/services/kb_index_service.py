@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import time
 import chromadb
@@ -5,20 +6,23 @@ import logging
 from pathlib import Path
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.services.kb_embedding import (
     EmbeddingDimError,
     EmbeddingError,
     EmbeddingService,
+    create_embedding_model,
 )
 from app.models.kb_document import KbDocument
 from app.models.kb_chunk import KbChunk
 from app.core.kb_parser import KbParseError, parse_document
 from app.core.kb_chunker import split_text
+from app.core.kb_lifecycle import KbIndexStatus
+from app.core.database import SessionLocal
 from app.schemas.kb import DocumentIndexResponse
 from app.config import BASE_DIR
-from app.core.kb_lifecycle import KbIndexStatus
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -443,3 +447,173 @@ def index_document(
             index_status=KbIndexStatus.FAILED,
             index_error=error_message[:500],
         )
+
+
+def _recover_stale(db: Session, now: datetime) -> int:
+    """恢复长时间未处理的索引任务"""
+    stale_time = now - timedelta(minutes=settings.kb_index_max_minutes)
+    result = db.execute(
+        update(KbDocument)
+        .where(
+            KbDocument.index_status == KbIndexStatus.INDEXING,
+            KbDocument.update_time < stale_time,
+        )
+        .values(index_status=KbIndexStatus.PENDING, update_time=now)
+    )
+    db.commit()
+    recovered_count = result.rowcount or 0
+    if recovered_count:
+        logger.info(
+            "kb_index_recovered",
+            extra={
+                "request_id": "system:kb_index",
+                "recovered_count": recovered_count,
+            },
+        )
+    return recovered_count
+
+
+def process_kb_index(
+    db: Session | None = None,
+    *,
+    now: datetime | None = None,
+    embedding_service: EmbeddingService | None = None,
+    vector_store: ChromaVectorStore | None = None,
+    batch_size: int | None = None,
+    root_dir: str | Path | None = None,
+) -> int:
+    """处理一批知识库索引任务；返回本次实际处理的文档数。"""
+    owns_session = db is None
+    if db is None:
+        db = SessionLocal()
+
+    now = now or datetime.now()
+    batch_size = max(1, int(batch_size or settings.kb_index_batch_size))
+    processed_count = 0
+
+    try:
+        embedding_service = embedding_service or create_embedding_model(settings)
+        vector_store = vector_store or build_vector_store(settings, embedding_service)
+        _recover_stale(db, now)
+        while True:
+            started_at = time.perf_counter()
+            candidate_document_ids = db.scalars(
+                select(KbDocument.id)
+                .where(KbDocument.index_status == KbIndexStatus.PENDING)
+                .order_by(KbDocument.id)
+                .limit(batch_size)
+            ).all()
+            if not candidate_document_ids:
+                break
+
+            indexed_count = 0
+            failed_count = 0
+            claimed_count = 0
+            for document_id in candidate_document_ids:
+                claim = db.execute(
+                    update(KbDocument)
+                    .where(
+                        KbDocument.id == document_id,
+                        KbDocument.index_status == KbIndexStatus.PENDING,
+                    )
+                    .values(index_status=KbIndexStatus.INDEXING, update_time=now)
+                )
+                db.commit()
+                if claim.rowcount != 1:
+                    continue  # 其他进程已抢占，跳过
+                claimed_count += 1
+
+                try:
+                    result = index_document(
+                        db=db,
+                        document_id=document_id,
+                        embedding_service=embedding_service,
+                        vector_store=vector_store,
+                        now=now,
+                        request_id=f"system:kb_index:{document_id}",
+                        root_dir=root_dir if root_dir is not None else BASE_DIR,
+                    )
+                except Exception as e:
+                    db.rollback()
+                    logger.exception(
+                        f"文档ID '{document_id}' 索引失败，错误信息：{e}",
+                        extra={
+                            "request_id": f"system:kb_index:{document_id}",
+                            "document_id": f"{document_id}",
+                        },
+                    )
+                    failed_count += 1
+                    processed_count += 1
+                    continue
+                else:
+                    if result.index_status == KbIndexStatus.READY:
+                        indexed_count += 1
+                    elif result.index_status == KbIndexStatus.FAILED:
+                        failed_count += 1
+                    processed_count += 1
+
+            logger.info(
+                "kb_index_batch",
+                extra={
+                    "request_id": "system:kb_index",
+                    "candidate_count": len(candidate_document_ids),
+                    "indexed_count": indexed_count,
+                    "failed_count": failed_count,
+                    "duration_ms": int(
+                        round((time.perf_counter() - started_at) * 1000)
+                    ),
+                },
+            )
+            if len(candidate_document_ids) < batch_size or claimed_count == 0:
+                break
+        return processed_count
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        if owns_session:
+            db.close()
+
+
+async def run_kb_index_scan(
+    embedding_service: EmbeddingService | None = None,
+    vector_store: ChromaVectorStore | None = None,
+):
+    """异步运行知识库索引扫描"""
+    embedding_service = embedding_service or create_embedding_model(settings)
+    vector_store = vector_store or build_vector_store(settings, embedding_service)
+
+    while True:
+        try:
+            await asyncio.to_thread(
+                process_kb_index,
+                embedding_service=embedding_service,
+                vector_store=vector_store,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "kb_index_scan_failed",
+                extra={"request_id": "system:kb_index"},
+            )
+        await asyncio.sleep(settings.kb_index_interval_seconds)
+
+
+def init_kb_index(settings) -> tuple[EmbeddingService, ChromaVectorStore] | None:
+    """初始化知识库索引服务"""
+    if not settings.kb_index_worker_enabled:
+        return None
+    if settings.embedding_backend.strip().lower() == "openai_compatible":
+        if (
+            settings.embedding_api_key is None
+            or settings.embedding_api_key.strip() == ""
+            or settings.embedding_base_url is None
+            or settings.embedding_base_url.strip() == ""
+        ):
+            logger.warning("未配置 OpenAI 兼容 Embedding，跳过启动知识库索引 Worker")
+            return None
+
+    embedding_service = create_embedding_model(settings)
+    vector_store = build_vector_store(settings, embedding_service)
+    return embedding_service, vector_store
