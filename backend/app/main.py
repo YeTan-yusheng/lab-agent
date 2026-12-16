@@ -40,11 +40,15 @@ async def lifespan(app: FastAPI):
                 )
             )
         )
+        app.state.kb_vector_store = vector_store
+    else:
+        app.state.kb_vector_store = None
     if email_sender is not None:
         tasks.append(asyncio.create_task(run_email_outbox_scan(email_sender)))
     try:
         yield
     finally:
+        app.state.kb_vector_store = None
         for task in tasks:
             task.cancel()
         for task in tasks:

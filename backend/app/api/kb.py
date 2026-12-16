@@ -101,11 +101,13 @@ def delete_kb_document(
     current_user: User = Depends(require_capability(Capability.manage_kb)),
     db: Session = Depends(get_db),
 ):
+    kb_vector_store = getattr(request.app.state, "kb_vector_store", None)
     kb_document_service.delete_document(
         db,
         current_user,
         document_id,
         request_id=request.state.request_id,
+        vector_store=kb_vector_store,
     )
     return Response.success(message="删除成功")
 
@@ -117,10 +119,12 @@ def reindex_kb_document(
     current_user: User = Depends(require_capability(Capability.manage_kb)),
     db: Session = Depends(get_db),
 ):
+    kb_vector_store = getattr(request.app.state, "kb_vector_store", None)
     result = kb_document_service.reindex_document(
         db,
         current_user,
         document_id,
         request_id=request.state.request_id,
+        vector_store=kb_vector_store,
     )
     return Response.success(message="已加入重新索引队列", data=result)

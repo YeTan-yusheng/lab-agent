@@ -1,4 +1,5 @@
 import io
+import logging
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from app.models import KbChunk, KbDocument, User, UserRoles
 from app.models.base import Base
 from app.schemas.kb import KbUpdateRequest
 from app.services import kb_document_service
+from app.services.kb_index_service import ChromaVectorStore
 
 
 @pytest.fixture()
@@ -425,3 +427,228 @@ def test_kb_api_permissions_and_upload(client, db, upload_root):
     assert client.get(
         f"/api/kb/documents/{document_id}", headers=admin_headers
     ).status_code == 404
+
+
+def _vector_store(tmp_path: Path) -> ChromaVectorStore:
+    return ChromaVectorStore(
+        persist_dir=tmp_path / "chroma",
+        collection_name="kb_document_vectors",
+        embedding_model="fake_embedding",
+        embedding_dim=4,
+    )
+
+
+def _add_chunk(db, document_id: int, embedding_id: str) -> None:
+    db.add(
+        KbChunk(
+            document_id=document_id,
+            chunk_index=0,
+            content="旧内容",
+            token_count=2,
+            embedding_id=embedding_id,
+        )
+    )
+    db.commit()
+
+
+def _add_vector(store: ChromaVectorStore, document_id: int, vector_id: str) -> None:
+    store.replace_document_vectors(
+        document_id=document_id,
+        ids=[vector_id],
+        embeddings=[[0.1, 0.2, 0.3, 0.4]],
+        documents=["旧内容"],
+        metadatas=[{"document_id": document_id, "title": "测试文档"}],
+    )
+
+
+class _FailingVectorStore:
+    def delete_document_vectors(self, document_id: int):
+        raise RuntimeError("chroma unavailable")
+
+
+def test_delete_document_clears_db_chunks_file_and_vectors(db, upload_root, tmp_path):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("删除测试.md", b"# rules")
+    )
+    vector_id = f"vec-{created.id}"
+    _add_chunk(db, created.id, vector_id)
+    store = _vector_store(tmp_path)
+    _add_vector(store, created.id, vector_id)
+    document_dir = upload_root / str(created.id)
+    assert document_dir.exists()
+    assert store.get_document_vector_ids(created.id) == [vector_id]
+
+    kb_document_service.delete_document(
+        db, admin, created.id, vector_store=store
+    )
+    db.expire_all()
+
+    assert db.get(KbDocument, created.id) is None
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all() == []
+    assert not document_dir.exists()
+    assert store.get_document_vector_ids(created.id) == []
+
+
+def test_delete_document_vector_failure_still_deletes_and_logs_warning(
+    db, upload_root, tmp_path, caplog
+):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("告警.md", b"# rules")
+    )
+    _add_chunk(db, created.id, f"vec-{created.id}")
+    document_dir = upload_root / str(created.id)
+    caplog.set_level(logging.WARNING)
+
+    kb_document_service.delete_document(
+        db, admin, created.id, vector_store=_FailingVectorStore()
+    )
+    db.expire_all()
+
+    assert db.get(KbDocument, created.id) is None
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all() == []
+    assert not document_dir.exists()
+    assert "知识库向量索引删除失败" in caplog.text
+
+
+def test_delete_document_without_vector_store(db, upload_root):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("无向量库.md", b"# rules")
+    )
+    _add_chunk(db, created.id, f"vec-{created.id}")
+    document_dir = upload_root / str(created.id)
+
+    kb_document_service.delete_document(db, admin, created.id)
+    db.expire_all()
+
+    assert db.get(KbDocument, created.id) is None
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all() == []
+    assert not document_dir.exists()
+
+
+def test_delete_indexing_document_returns_409_without_side_effects(
+    db, upload_root, tmp_path
+):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("索引中删除.md", b"# rules")
+    )
+    vector_id = f"vec-{created.id}"
+    _add_chunk(db, created.id, vector_id)
+    store = _vector_store(tmp_path)
+    _add_vector(store, created.id, vector_id)
+    document = db.get(KbDocument, created.id)
+    document.index_status = 1
+    db.commit()
+    document_dir = upload_root / str(created.id)
+
+    with pytest.raises(BusinessException) as exc:
+        kb_document_service.delete_document(
+            db, admin, created.id, vector_store=store
+        )
+    db.expire_all()
+
+    assert exc.value.code == 409
+    assert db.get(KbDocument, created.id) is not None
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all()
+    assert document_dir.exists()
+    assert store.get_document_vector_ids(created.id) == [vector_id]
+
+
+def test_reindex_document_clears_chunks_and_vectors(db, upload_root, tmp_path):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("重建.md", b"# rules")
+    )
+    vector_id = f"vec-{created.id}"
+    _add_chunk(db, created.id, vector_id)
+    store = _vector_store(tmp_path)
+    _add_vector(store, created.id, vector_id)
+    document = db.get(KbDocument, created.id)
+    document.index_status = 2
+    db.commit()
+    document_dir = upload_root / str(created.id)
+
+    result = kb_document_service.reindex_document(
+        db, admin, created.id, vector_store=store
+    )
+    db.expire_all()
+
+    assert result.index_status == 0
+    assert result.chunk_count == 0
+    assert result.indexed_at is None
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all() == []
+    assert store.get_document_vector_ids(created.id) == []
+    assert document_dir.exists()
+
+
+def test_reindex_document_vector_failure_still_queues_and_warns(
+    db, upload_root, caplog
+):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("重建告警.md", b"# rules")
+    )
+    _add_chunk(db, created.id, f"vec-{created.id}")
+    caplog.set_level(logging.WARNING)
+
+    result = kb_document_service.reindex_document(
+        db, admin, created.id, vector_store=_FailingVectorStore()
+    )
+    db.expire_all()
+
+    assert result.index_status == 0
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all() == []
+    assert "知识库向量索引删除失败" in caplog.text
+
+
+def test_reindex_indexing_document_returns_409_without_deleting(
+    db, upload_root, tmp_path
+):
+    admin = _user(db)
+    created = kb_document_service.create_document(
+        db, admin, _upload("索引中重建.md", b"# rules")
+    )
+    vector_id = f"vec-{created.id}"
+    _add_chunk(db, created.id, vector_id)
+    store = _vector_store(tmp_path)
+    _add_vector(store, created.id, vector_id)
+    document = db.get(KbDocument, created.id)
+    document.index_status = 1
+    db.commit()
+
+    with pytest.raises(BusinessException) as exc:
+        kb_document_service.reindex_document(
+            db, admin, created.id, vector_store=store
+        )
+    db.expire_all()
+
+    assert exc.value.code == 409
+    assert db.get(KbDocument, created.id).index_status == 1
+    assert db.scalars(
+        select(KbChunk).where(KbChunk.document_id == created.id)
+    ).all()
+    assert store.get_document_vector_ids(created.id) == [vector_id]
+
+
+def test_reindex_missing_document_returns_404(db):
+    admin = _user(db)
+
+    with pytest.raises(BusinessException) as exc:
+        kb_document_service.reindex_document(db, admin, 999999)
+
+    assert exc.value.code == 404

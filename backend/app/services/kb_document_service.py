@@ -5,7 +5,7 @@ import shutil
 import uuid
 from pathlib import Path
 from fastapi import UploadFile
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -31,6 +31,7 @@ from app.core.kb_parser import (
     parse_document,
     safe_filename,
 )
+from app.services.kb_index_service import ChromaVectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,20 @@ def _stored_path(value: str | None) -> Path | None:
 def _cleanup_dir(document_id: int) -> None:
     """删除知识库文档的临时目录"""
     shutil.rmtree(KB_UPLOAD_DIR / str(document_id), ignore_errors=True)
+
+
+def _delete_chroma_vectors(
+    vector_store: ChromaVectorStore, document_id: int, request_id: str | None
+) -> None:
+    """删除知识库文档的向量索引"""
+    try:
+        vector_store.delete_document_vectors(document_id)
+    except Exception:
+        logger.warning(
+            "知识库向量索引删除失败",
+            extra={"document_id": document_id, "request_id": request_id},
+            exc_info=True,
+        )
 
 
 def get_document_page_list(
@@ -423,20 +438,30 @@ def delete_document(
     document_id: int,
     *,
     request_id: str | None = None,
+    vector_store: ChromaVectorStore | None = None,
 ) -> None:
     _require_manage_kb(current_user)
-    document = _get_document(db, document_id)
-    if document.index_status == KbIndexStatus.INDEXING:
-        raise BusinessException(
-            code=409,
-            message="文档正在索引，暂不能删除",
-            error_code=KbErrorCode.DOCUMENT_CONFLICT.value,
-        )
-
-    stored_path = _stored_path(document.file_path)
-    db.execute(delete(KbChunk).where(KbChunk.document_id == document_id))
-    db.delete(document)
     try:
+        document = db.execute(
+            select(KbDocument).where(KbDocument.id == document_id).with_for_update()
+        ).scalar_one_or_none()
+        if document is None:
+            raise BusinessException(
+                code=404,
+                message="知识库文档不存在",
+                error_code=KbErrorCode.DOCUMENT_NOT_FOUND.value,
+            )
+        if document.index_status == KbIndexStatus.INDEXING:
+            raise BusinessException(
+                code=409,
+                message="文档正在索引，暂不能删除",
+                error_code=KbErrorCode.DOCUMENT_CONFLICT.value,
+            )
+
+        stored_path = _stored_path(document.file_path)
+
+        db.execute(delete(KbChunk).where(KbChunk.document_id == document_id))
+        db.delete(document)
         db.commit()
     except Exception:
         db.rollback()
@@ -452,6 +477,10 @@ def delete_document(
                 exc_info=True,
             )
     _cleanup_dir(document_id)
+
+    if vector_store is not None:
+        _delete_chroma_vectors(vector_store, document_id, request_id)
+
     logger.info(
         "kb_document_deleted",
         extra={"document_id": document_id, "request_id": request_id},
@@ -464,25 +493,59 @@ def reindex_document(
     document_id: int,
     *,
     request_id: str | None = None,
+    vector_store: ChromaVectorStore | None = None,
 ) -> KbDocumentResponse:
     _require_manage_kb(current_user)
-    document = _get_document(db, document_id)
-    if document.index_status == KbIndexStatus.INDEXING:
-        raise BusinessException(
-            code=409,
-            message="文档正在索引，请稍后重试",
-            error_code=KbErrorCode.INDEX_FAILED.value,
+
+    try:
+        result = db.execute(
+            update(KbDocument)
+            .where(
+                KbDocument.id == document_id,
+                KbDocument.index_status != KbIndexStatus.INDEXING,
+            )
+            .values(
+                index_status=KbIndexStatus.PENDING,
+                index_error=None,
+                chunk_count=0,
+                indexed_at=None,
+            )
         )
 
-    db.execute(delete(KbChunk).where(KbChunk.document_id == document_id))
-    document.index_status = int(KbIndexStatus.PENDING)
-    document.index_error = None
-    document.chunk_count = 0
-    document.indexed_at = None
-    db.commit()
-    db.refresh(document)
+        if result.rowcount != 1:
+            db.rollback()
+            exists = db.execute(
+                select(KbDocument.id).where(KbDocument.id == document_id)
+            ).scalar_one_or_none()
+            if exists is None:
+                raise BusinessException(
+                    code=404,
+                    message="知识库文档不存在",
+                    error_code=KbErrorCode.DOCUMENT_NOT_FOUND.value,
+                )
+            raise BusinessException(
+                code=409,
+                message="文档正在索引，暂不能重新索引",
+                error_code=KbErrorCode.DOCUMENT_CONFLICT.value,
+            )
+
+        db.execute(delete(KbChunk).where(KbChunk.document_id == document_id))
+        document = db.execute(
+            select(KbDocument).where(KbDocument.id == document_id)
+        ).scalar_one_or_none()
+        db.commit()
+        db.refresh(document)
+
+        response = KbDocumentResponse.model_validate(document)
+    except Exception:
+        db.rollback()
+        raise
+
+    if vector_store is not None:
+        _delete_chroma_vectors(vector_store, document_id, request_id)
+
     logger.info(
         "kb_document_reindex_queued",
         extra={"document_id": document_id, "request_id": request_id},
     )
-    return KbDocumentResponse.model_validate(document)
+    return response
