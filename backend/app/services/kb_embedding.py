@@ -88,7 +88,7 @@ class OpenAICompatibleEmbeddingService:
         *,
         embedding_model: str | None = None,
         embedding_dim: int = 1024,
-        embedding_batch_size: int = 16,
+        embedding_batch_size: int = 8,
         embedding_timeout_seconds: int = 10,
         embedding_max_retries: int = 2,
         embedding_api_key: str | None = None,
