@@ -7,7 +7,7 @@
 - 后端：FastAPI、SQLAlchemy 2、Alembic、MySQL 8、pytest
 - 前端：Vue 3、Vite、Element Plus、Vitest
 - Agent：LangGraph、LangChain OpenAI 兼容接口
-- 知识库：Chroma（M6 将替换为可治理的 RAG 链路）
+- 知识库：Chroma + MySQL 文档/chunk 元数据，纯函数分块、Embedding 客户端与后台索引 Worker（M6-U0–U2 已完成）
 - 部署：Docker Compose、Nginx
 
 ## 目录
@@ -115,7 +115,17 @@ docker compose run --rm backend python -m scripts.seed --target main --with-demo
 docker compose run --rm backend python -m scripts.seed --target test --with-demo-data
 ```
 
-### 4. 日志与停止
+### 4. 初始化内置知识库（可选）
+
+先配置 `EMBEDDING_*` 环境变量（未配置时可加 `--no-index` 只导入文档记录）：
+
+```bash
+docker compose run --rm backend python -m scripts.init_kb_corpus --target main
+```
+
+常用参数：`--dry-run` 只扫描并汇报计划；`--no-index` 只导入不调用 embedding；`--rebuild --collection-name <新集合名>` 蓝绿重建。本地开发对应命令为 `.venv/Scripts/python -m scripts.init_kb_corpus --target main`。
+
+### 5. 日志与停止
 
 ```bash
 docker compose logs -f backend
@@ -125,7 +135,7 @@ docker compose down
 
 `docker compose down` 不删除 MySQL 数据卷；`docker compose down -v` 会删除数据卷，慎用。
 
-### 5. 数据卷
+### 6. 数据卷
 
 - `mysql_data`：MySQL 数据
 - `backend/data`：知识库和 Chroma 数据
@@ -161,6 +171,9 @@ CI 使用 MySQL service，不连接生产库，不打印密钥。
 - 数据库：`DATABASE_URL`、`TEST_DATABASE_URL`
 - JWT：`JWT_SECRET_KEY`、`JWT_EXPIRE_HOURS`
 - LLM：`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`
+- Embedding：`EMBEDDING_BACKEND`、`EMBEDDING_API_KEY`、`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`、`EMBEDDING_DIM`、`EMBEDDING_BATCH_SIZE`（默认 `8`，百炼 `text-embedding-v4` 单批上限为 `10`）、`EMBEDDING_TIMEOUT_SECONDS`、`EMBEDDING_MAX_RETRIES`
+- Chroma：`CHROMA_DB_PATH`、`CHROMA_COLLECTION_NAME`
+- 知识库索引 Worker：`KB_INDEX_WORKER_ENABLED`、`KB_INDEX_INTERVAL_SECONDS`、`KB_INDEX_BATCH_SIZE`、`KB_INDEX_MAX_MINUTES`
 - 邮件：`EMAIL_BACKEND`、`SMTP_*`、`EMAIL_WORKER_*`
 - 日志：`LOG_*`
 
@@ -169,5 +182,7 @@ CI 使用 MySQL service，不连接生产库，不打印密钥。
 - Compose 是单机演示/测试基线，不是生产高可用方案。
 - 未配置 HTTPS、域名和反向代理证书。
 - 未做数据库备份/恢复和告警平台。
-- 知识库仍是 M5 前的 Chroma 原型，M6 会替换。
+- 知识库已完成 M6-U0–U2（文档治理、分块、Embedding、Chroma 索引、后台 Worker、内置语料初始化）；混合检索与引用（U3）、问答与 Agent 接入（U4）仍在推进中，Agent 的 `search_lab_docs` 目前仍走旧 `kb_service` 演示链路，将在 U4 替换。
+- 本地 Ollama/FastEmbed embedding 尚未实现，当前支持百炼 `text-embedding-v4`（OpenAI 兼容）和测试用 `fake_embedding`。
+- 前端打包存在 >500 kB chunk 提醒，分包优化留到 M10。
 - 完整 E2E 和发布回滚在 M10 后续单元。
