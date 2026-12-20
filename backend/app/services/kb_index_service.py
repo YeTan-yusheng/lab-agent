@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
+import math
 import time
 import chromadb
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -31,6 +33,17 @@ class ChromaVectorStoreError(Exception):
     """向量存储异常"""
 
     pass
+
+
+@dataclass(frozen=True)
+class VectorSearchHit:
+    """向量存储检索结果"""
+
+    embedding_id: str
+    document_id: int
+    chunk_index: int | None
+    score: float
+    distance: float
 
 
 class ChromaVectorStore:
@@ -62,6 +75,92 @@ class ChromaVectorStore:
         self.embedding_model = embedding_model.strip()
         self.embedding_dim = embedding_dim
         self.collection = self._verify_collection()
+
+    def query_vectors(
+        self,
+        query_embedding: list[float],
+        *,
+        top_k: int = 10,
+        document_ids: list[int] | None = None,
+        min_score: float | None = None,
+    ) -> list[VectorSearchHit]:
+        """向量查询检索"""
+        if not isinstance(query_embedding, (list, tuple)):
+            raise ChromaVectorStoreError("查询向量必须是列表或元组")
+        if len(query_embedding) != self.embedding_dim:
+            raise EmbeddingDimError(f"查询向量维度必须为 {self.embedding_dim}")
+        for value in query_embedding:
+            if isinstance(value, bool) or not isinstance(value, (float, int)):
+                raise ChromaVectorStoreError("查询向量必须是浮点数列表")
+            if not math.isfinite(value):
+                raise ChromaVectorStoreError("查询向量必须是浮点数列表")
+            value = float(value)
+        if top_k <= 0 or document_ids == []:
+            return []
+
+        # 过滤重复文档ID
+        seen = set()
+        candidate_ids = []
+        if document_ids is not None:
+            for doc_id in document_ids:
+                self._validate_document_id(doc_id)
+                if doc_id not in seen:
+                    seen.add(doc_id)
+                    candidate_ids.append(doc_id)
+            if not candidate_ids:
+                return []
+
+        total = self.count()
+        if total == 0:
+            return []
+        n_results = min(top_k, total)
+
+        query_kwargs = {
+            "query_embeddings": [query_embedding],
+            "n_results": n_results,
+            "include": ["metadatas", "distances"],
+        }
+        if document_ids is not None:
+            query_kwargs["where"] = {"document_id": {"$in": candidate_ids}}
+
+        results = self.collection.query(**query_kwargs)
+
+        vector_hits = []
+        ids = (results.get("ids") or [[]])[0]
+        metadatas = (results.get("metadatas") or [[]])[0]
+        distances = (results.get("distances") or [[]])[0]
+
+        for embedding_id, metadata, distance in zip(
+            ids, metadatas, distances, strict=True
+        ):
+            metadata = metadata or {}
+            document_id = metadata.get("document_id")
+            chunk_index = metadata.get("chunk_index")
+
+            if (
+                embedding_id is None
+                or document_id is None
+                or distance is None
+                or not isinstance(distance, (float, int))
+            ):
+                continue
+
+            score = max(0.0, min(1.0, 1.0 - float(distance)))
+            if min_score is not None and score < min_score:
+                continue
+
+            vector_hits.append(
+                VectorSearchHit(
+                    embedding_id=embedding_id,
+                    document_id=document_id,
+                    chunk_index=chunk_index,
+                    score=score,
+                    distance=float(distance),
+                )
+            )
+        vector_hits = sorted(vector_hits, key=lambda x: (-x.score, x.embedding_id))
+
+        return vector_hits[:top_k]
 
     def delete_document_vectors(self, document_id: int):
         """按文档删除向量存储"""

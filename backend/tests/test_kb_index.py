@@ -8,6 +8,7 @@ from app.services.kb_embedding import EmbeddingDimError
 from app.services.kb_index_service import (
     ChromaVectorStore,
     ChromaVectorStoreError,
+    VectorSearchHit,
     build_vector_store,
 )
 
@@ -252,3 +253,163 @@ def test_build_vector_store_rejects_missing_config(path, collection):
 
     with pytest.raises(ChromaVectorStoreError):
         build_vector_store(settings, embedding)
+
+
+def _seed_query_store(persist_dir) -> ChromaVectorStore:
+    store = _store(persist_dir)
+    seeds = {
+        1: [("kb-1-0", [1.0, 0.0, 0.0, 0.0]), ("kb-1-1", [0.6, 0.8, 0.0, 0.0])],
+        2: [("kb-2-0", [0.8, 0.6, 0.0, 0.0]), ("kb-2-1", [0.0, 1.0, 0.0, 0.0])],
+        3: [("kb-3-0", [0.0, 0.0, 1.0, 0.0])],
+        4: [("kb-4-0", [-1.0, 0.0, 0.0, 0.0])],
+    }
+    for document_id, items in seeds.items():
+        store.replace_document_vectors(
+            document_id=document_id,
+            ids=[embedding_id for embedding_id, _ in items],
+            embeddings=[vector for _, vector in items],
+            documents=[f"文档-{document_id}" for _ in items],
+            metadatas=[
+                {
+                    "document_id": document_id,
+                    "chunk_index": index,
+                    "title": f"文档-{document_id}",
+                    "source_name": "规则.md",
+                }
+                for index in range(len(items))
+            ],
+        )
+    return store
+
+
+def test_vector_query_returns_most_similar_first_with_score_and_fields(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    hits = store.query_vectors([1.0, 0.0, 0.0, 0.0], top_k=5)
+
+    assert hits
+    assert isinstance(hits[0], VectorSearchHit)
+    assert hits[0].embedding_id == "kb-1-0"
+    assert hits[0].document_id == 1
+    assert hits[0].chunk_index == 0
+    assert 0.0 <= hits[0].score <= 1.0
+    assert hits[0].score == pytest.approx(1.0, abs=1e-4)
+    assert hits[0].distance == pytest.approx(0.0, abs=1e-4)
+    assert all(0.0 <= hit.score <= 1.0 for hit in hits)
+    assert [hit.score for hit in hits] == sorted(
+        (hit.score for hit in hits), reverse=True
+    )
+    assert hits[0].score > hits[1].score
+
+
+def test_vector_query_single_document_id_filter(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    hits = store.query_vectors(
+        [1.0, 0.0, 0.0, 0.0], top_k=5, document_ids=[2]
+    )
+
+    assert hits
+    assert all(hit.document_id == 2 for hit in hits)
+    assert {hit.embedding_id for hit in hits} == {"kb-2-0", "kb-2-1"}
+    assert hits[0].embedding_id == "kb-2-0"
+
+
+def test_vector_query_multi_document_id_filter(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    hits = store.query_vectors(
+        [1.0, 0.0, 0.0, 0.0], top_k=5, document_ids=[2, 3]
+    )
+
+    assert hits
+    assert {hit.document_id for hit in hits} == {2, 3}
+    assert {hit.embedding_id for hit in hits} == {
+        "kb-2-0",
+        "kb-2-1",
+        "kb-3-0",
+    }
+    assert "kb-1-0" not in {hit.embedding_id for hit in hits}
+
+
+def test_vector_query_unmatched_document_id_whitelist_returns_empty(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    assert (
+        store.query_vectors([1.0, 0.0, 0.0, 0.0], top_k=5, document_ids=[999])
+        == []
+    )
+
+
+def test_vector_query_empty_document_ids_and_non_positive_top_k(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    assert store.query_vectors([1.0, 0.0, 0.0, 0.0], document_ids=[]) == []
+    assert store.query_vectors([1.0, 0.0, 0.0, 0.0], top_k=0) == []
+    assert store.query_vectors([1.0, 0.0, 0.0, 0.0], top_k=-1) == []
+
+
+def test_vector_query_empty_collection_returns_empty(tmp_path):
+    store = _store(tmp_path / "empty_chroma")
+
+    assert store.query_vectors([1.0, 0.0, 0.0, 0.0], top_k=5) == []
+
+
+def test_vector_query_top_k_larger_than_collection_returns_all(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    hits = store.query_vectors([1.0, 0.0, 0.0, 0.0], top_k=100)
+
+    assert len(hits) == store.count() == 6
+
+
+def test_vector_query_top_k_larger_than_filtered_matches_returns_available(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    hits = store.query_vectors(
+        [1.0, 0.0, 0.0, 0.0], top_k=10, document_ids=[3]
+    )
+
+    assert len(hits) == 1
+    assert hits[0].embedding_id == "kb-3-0"
+    assert hits[0].document_id == 3
+
+
+def test_vector_query_min_score_filters_low_scores(tmp_path):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    hits = store.query_vectors(
+        [1.0, 0.0, 0.0, 0.0], top_k=10, min_score=0.7
+    )
+
+    assert {hit.embedding_id for hit in hits} == {"kb-1-0", "kb-2-0"}
+    assert all(hit.score >= 0.7 for hit in hits)
+
+
+@pytest.mark.parametrize(
+    "query_embedding, error",
+    [
+        ([1.0, 0.0], EmbeddingDimError),
+        ([1.0, float("nan"), 0.0, 0.0], ChromaVectorStoreError),
+        ([1.0, True, 0.0, 0.0], ChromaVectorStoreError),
+    ],
+)
+def test_vector_query_rejects_invalid_query_embedding(
+    tmp_path, query_embedding, error
+):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    with pytest.raises(error):
+        store.query_vectors(query_embedding, top_k=5)
+
+
+@pytest.mark.parametrize("invalid_document_id", [0, -1, True])
+def test_vector_query_rejects_invalid_document_ids(tmp_path, invalid_document_id):
+    store = _seed_query_store(tmp_path / "chroma")
+
+    with pytest.raises(ChromaVectorStoreError):
+        store.query_vectors(
+            [1.0, 0.0, 0.0, 0.0],
+            top_k=5,
+            document_ids=[invalid_document_id],
+        )
