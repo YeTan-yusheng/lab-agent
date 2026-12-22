@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     kb_index_interval_seconds: int = 30
     kb_index_batch_size: int = 10
     kb_index_max_minutes: int = 10
+    kb_search_top_k: int = 5
+    kb_vector_top_k: int = 10
+    kb_bm25_top_k: int = 10
+    kb_rrf_k: int = 60
+    kb_max_chunks_per_document: int = 2
+    kb_vector_min_score: float = 0.35
+    kb_bm25_min_score: float = 0.0
     # 种子数据
     app_env: str = "development"
     seed_default_password: str | None = None

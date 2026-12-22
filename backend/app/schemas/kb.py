@@ -1,6 +1,6 @@
 from datetime import datetime
-
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from enum import StrEnum
 
 
 class KbDocumentResponse(BaseModel):
@@ -65,3 +65,58 @@ class DocumentIndexResponse(BaseModel):
     found: bool = True
     index_status: int | None = None
     index_error: str | None = None
+
+
+class KbSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500, description="查询文本")
+    top_k: int = Field(default=5, ge=1, le=10, description="返回的结果数量")
+    document_ids: list[int] | None = Field(
+        default=None, description="指定文档ID列表，若为None则搜索所有文档"
+    )
+
+    @field_validator("query")
+    @classmethod
+    def _check_query(cls, v: str) -> str:
+        if v is None or v.strip() == "":
+            raise ValueError("query不能为空")
+        return v.strip()
+
+    @field_validator("document_ids")
+    @classmethod
+    def _check_document_ids(cls, v: list[int] | None) -> list[int] | None:
+        if v is not None and len(v) == 0:
+            raise ValueError("document_ids 不能为空列表")
+        for doc_id in v or []:
+            if doc_id <= 0 or isinstance(doc_id, bool) or not isinstance(doc_id, int):
+                raise ValueError("document_ids 中的ID必须为正整数")
+        return v
+
+
+class KbSearchCitation(BaseModel):
+    citation_id: str
+    document_id: int
+    chunk_id: int
+    chunk_index: int
+    title: str
+    source_name: str
+    heading: str | None = None
+    content: str
+    snippet: str
+    score: float
+    vector_score: float | None = None
+    bm25_score: float | None = None
+
+
+class RETRIEVAL_METHOD(StrEnum):
+    EMPTY = "empty"
+    HYBRID = "hybrid"
+    BM25_ONLY = "bm25_only"
+
+
+class KbSearchResponse(BaseModel):
+    query: str
+    results: list[KbSearchCitation]
+    total: int = 0
+    duration_ms: int = 0
+    degraded: bool = False
+    retrieval_method: RETRIEVAL_METHOD = RETRIEVAL_METHOD.EMPTY
