@@ -6,13 +6,14 @@ from app.core.permissions import Capability
 from app.core.response import Response
 from app.dependencies.auth import require_capability
 from app.models.user import User
-from app.schemas.kb import KbUpdateRequest
+from app.schemas.kb import KbSearchRequest, KbUpdateRequest
 from app.services import kb_document_service
+from app.services import kb_retrieval_service
 
-router = APIRouter(prefix="/kb/documents", tags=["知识库管理"])
+router = APIRouter(prefix="/kb", tags=["知识库管理"])
 
 
-@router.get("")
+@router.get("/documents")
 def get_kb_document_list(
     page: int = Query(default=1, ge=1, description="页码"),
     page_size: int = Query(default=10, ge=1, le=100, description="每页数量"),
@@ -28,7 +29,7 @@ def get_kb_document_list(
     return Response.success(data=result)
 
 
-@router.post("")
+@router.post("/documents")
 def create_kb_document(
     request: Request,
     file: UploadFile = File(...),
@@ -48,7 +49,7 @@ def create_kb_document(
     return Response.success(data=result)
 
 
-@router.post("/batch")
+@router.post("/documents/batch")
 def create_kb_documents_batch(
     request: Request,
     files: list[UploadFile] = File(...),
@@ -66,7 +67,7 @@ def create_kb_documents_batch(
     return Response.success(data=result)
 
 
-@router.get("/{document_id}")
+@router.get("/documents/{document_id}")
 def get_kb_document(
     document_id: int,
     current_user: User = Depends(require_capability(Capability.manage_kb)),
@@ -76,7 +77,7 @@ def get_kb_document(
     return Response.success(data=result)
 
 
-@router.put("/{document_id}")
+@router.put("/documents/{document_id}")
 def update_kb_document(
     document_id: int,
     payload: KbUpdateRequest,
@@ -94,7 +95,7 @@ def update_kb_document(
     return Response.success(data=result)
 
 
-@router.delete("/{document_id}")
+@router.delete("/documents/{document_id}")
 def delete_kb_document(
     document_id: int,
     request: Request,
@@ -112,7 +113,7 @@ def delete_kb_document(
     return Response.success(message="删除成功")
 
 
-@router.post("/{document_id}/reindex")
+@router.post("/documents/{document_id}/reindex")
 def reindex_kb_document(
     document_id: int,
     request: Request,
@@ -128,3 +129,22 @@ def reindex_kb_document(
         vector_store=kb_vector_store,
     )
     return Response.success(message="已加入重新索引队列", data=result)
+
+
+@router.post("/search")
+def search_kb(
+    payload: KbSearchRequest,
+    request: Request,
+    current_user: User = Depends(require_capability(Capability.manage_kb)),
+    db: Session = Depends(get_db),
+):
+    result = kb_retrieval_service.search_kb(
+        db,
+        payload.query,
+        vector_store=getattr(request.app.state, "kb_vector_store", None),
+        embedding_service=getattr(request.app.state, "kb_embedding_service", None),
+        document_ids=payload.document_ids,
+        top_k=payload.top_k,
+        request_id=request.state.request_id,
+    )
+    return Response.success(data=result)

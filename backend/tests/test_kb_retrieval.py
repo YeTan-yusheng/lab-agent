@@ -3,10 +3,18 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.api import app as api_router
+from app.core.database import get_db
+from app.core.exceptions import register_exception_handlers
 from app.core.kb_lifecycle import KbDocumentStatus, KbIndexStatus
+from app.core.middleware import RequestContextMiddleware
+from app.core.password import hash_password
 from app.models.kb_chunk import KbChunk
 from app.models.kb_document import KbDocument
+from app.models.user import User, UserRoles
 from app.schemas.kb import RETRIEVAL_METHOD
 from app.services.kb_index_service import VectorSearchHit
 from app.services.kb_retrieval_service import search_kb
@@ -658,3 +666,170 @@ def test_top_k_uses_max_of_search_and_vector_top_k(db):
     assert larger is not None
     assert len(larger.results) == 4
     assert larger.total == 4
+
+
+@pytest.fixture()
+def kb_api(db):
+    app = FastAPI()
+    app.include_router(api_router)
+    app.add_middleware(RequestContextMiddleware)
+    register_exception_handlers(app)
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, app=app)
+
+
+def _user(db, username: str = "kb_admin", role: str = "admin") -> User:
+    user = User(
+        username=username,
+        password=hash_password("123456"),
+        name=username,
+        role=role,
+        status=1,
+    )
+    db.add(user)
+    db.flush()
+    db.add(UserRoles(user_id=user.id, role_code=role))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _login(client: TestClient, username: str) -> dict[str, str]:
+    response = client.post(
+        "/api/auth/login",
+        json={"username": username, "password": "123456"},
+    )
+    assert response.json()["code"] == 200
+    return {"Authorization": f"Bearer {response.json()['data']['token']}"}
+
+
+def test_kb_search_api_hybrid_with_mounted_app_state(db, kb_api):
+    admin = _user(db, "kb_admin", "admin")
+    document = _document(
+        db,
+        source_name="开放时间.md",
+        title="开放时间",
+        file_path="data/kb/uploads/secret/开放时间.md",
+    )
+    chunk = _chunk(db, document, "开放时间每天八点到二十二点", heading="开放时间")
+    db.commit()
+    kb_api.app.state.kb_vector_store = _StubVectorStore([_hit(chunk, 0.90)])
+    kb_api.app.state.kb_embedding_service = _StubEmbedding()
+    headers = _login(kb_api.client, admin.username)
+
+    response = kb_api.client.post(
+        "/api/kb/search",
+        json={"query": "开放时间"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["code"] == 200
+    data = body["data"]
+    assert data["degraded"] is False
+    assert data["retrieval_method"] == "hybrid"
+    assert [item["chunk_id"] for item in data["results"]] == [chunk.id]
+    citation = data["results"][0]
+    assert {
+        "citation_id",
+        "document_id",
+        "chunk_id",
+        "chunk_index",
+        "title",
+        "source_name",
+        "heading",
+        "content",
+        "snippet",
+        "score",
+        "vector_score",
+        "bm25_score",
+    }.issubset(citation)
+    assert citation["document_id"] == document.id
+    assert citation["title"] == "开放时间"
+    assert citation["source_name"] == "开放时间.md"
+    assert citation["heading"] == "开放时间"
+    assert citation["vector_score"] == pytest.approx(0.90)
+    assert citation["bm25_score"] is not None
+    assert citation["bm25_score"] > 0
+    assert "file_path" not in citation
+    assert "data/kb/uploads" not in response.text
+
+
+def test_kb_search_api_degrades_without_mounted_app_state(db, kb_api):
+    admin = _user(db, "kb_admin", "admin")
+    document = _document(db, source_name="开放时间.md", title="开放时间")
+    chunk = _chunk(db, document, "开放时间每天八点到二十二点", heading="开放时间")
+    db.commit()
+    headers = _login(kb_api.client, admin.username)
+
+    response = kb_api.client.post(
+        "/api/kb/search",
+        json={"query": "开放时间"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["code"] == 200
+    data = body["data"]
+    assert data["degraded"] is True
+    assert data["retrieval_method"] == "bm25_only"
+    assert [item["chunk_id"] for item in data["results"]] == [chunk.id]
+    assert data["results"][0]["vector_score"] is None
+    assert data["results"][0]["bm25_score"] is not None
+    assert data["results"][0]["bm25_score"] > 0
+
+
+def test_kb_search_api_permission_boundaries(db, kb_api):
+    _user(db, "student_user", "student")
+    _user(db, "teacher_user", "teacher")
+
+    for username in ("student_user", "teacher_user"):
+        headers = _login(kb_api.client, username)
+        response = kb_api.client.post(
+            "/api/kb/search",
+            json={"query": "开放时间"},
+            headers=headers,
+        )
+        assert response.status_code == 403
+        assert response.json()["code"] == 403
+
+    anonymous = kb_api.client.post(
+        "/api/kb/search",
+        json={"query": "开放时间"},
+    )
+    assert anonymous.status_code == 401
+    assert anonymous.json()["code"] == 401
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"query": ""},
+        {"query": "   \t\n"},
+        {"query": "实" * 501},
+        {"query": "开放时间", "top_k": 0},
+        {"query": "开放时间", "top_k": 11},
+        {"query": "开放时间", "document_ids": []},
+        {"query": "开放时间", "document_ids": [0]},
+        {"query": "开放时间", "document_ids": [-1]},
+    ],
+)
+def test_kb_search_api_validation_422(db, kb_api, payload):
+    admin = _user(db, "kb_admin", "admin")
+    headers = _login(kb_api.client, admin.username)
+
+    response = kb_api.client.post(
+        "/api/kb/search",
+        json=payload,
+        headers=headers,
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == 422
