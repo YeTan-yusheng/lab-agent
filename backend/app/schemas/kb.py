@@ -120,3 +120,31 @@ class KbSearchResponse(BaseModel):
     duration_ms: int = 0
     degraded: bool = False
     retrieval_method: RETRIEVAL_METHOD = RETRIEVAL_METHOD.EMPTY
+
+
+class KbAskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500, description="问题文本")
+    top_k: int = Field(default=5, ge=1, le=10, description="返回的结果数量")
+
+    @field_validator("question")
+    @classmethod
+    def _check_question(cls, v: str) -> str:
+        if v is None or v.strip() == "":
+            raise ValueError("question不能为空")
+        return v.strip()
+
+
+class KbRetrievalMeta(BaseModel):
+    count: int = 0
+    degraded: bool = False
+    retrieval_method: RETRIEVAL_METHOD = RETRIEVAL_METHOD.EMPTY
+    latency_ms: int = 0
+
+
+class KbAskResponse(BaseModel):
+    question: str
+    answer: str
+    has_answer: bool = False
+    citations: list[KbSearchCitation] = Field(default_factory=list)
+    retrieval: KbRetrievalMeta
+    answer_degraded: bool = False
