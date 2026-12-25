@@ -2,9 +2,16 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from app.api import app as api_router
 from app.config import Settings, settings as app_settings
-from app.core.exceptions import BusinessException
+from app.core.database import get_db
+from app.core.exceptions import BusinessException, register_exception_handlers
+from app.core.middleware import RequestContextMiddleware
+from app.core.password import hash_password
+from app.models.user import User, UserRoles
 from app.schemas.kb import KbSearchCitation, KbSearchResponse, RETRIEVAL_METHOD
 from app.services import kb_answer_service
 from app.services.kb_answer_service import AnswerLlmClient, ask_kb
@@ -491,3 +498,220 @@ def test_ask_kb_real_llm_client_receives_closed_reference_docs_and_no_assistant(
     assert "[1]" in user_content
     assert "开放时间每天八点到二十二点" in user_content
     assert create_kwargs["timeout"] == 9
+
+
+@pytest.fixture()
+def kb_answer_api(db):
+    app = FastAPI()
+    app.include_router(api_router)
+    app.add_middleware(RequestContextMiddleware)
+    register_exception_handlers(app)
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, app=app)
+
+
+def _user(db, username: str, role: str) -> User:
+    user = User(
+        username=username,
+        password=hash_password("123456"),
+        name=username,
+        role=role,
+        status=1,
+    )
+    db.add(user)
+    db.flush()
+    db.add(UserRoles(user_id=user.id, role_code=role))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _login(client: TestClient, username: str) -> dict[str, str]:
+    response = client.post(
+        "/api/auth/login",
+        json={"username": username, "password": "123456"},
+    )
+    assert response.json()["code"] == 200
+    return {"Authorization": f"Bearer {response.json()['data']['token']}"}
+
+
+def _patch_answer_llm(monkeypatch, llm: _StubLlm) -> None:
+    monkeypatch.setattr(
+        kb_answer_service,
+        "AnswerLlmClient",
+        lambda _settings: llm,
+    )
+
+
+@pytest.mark.parametrize(
+    "username, role",
+    [
+        ("ask_student", "student"),
+        ("ask_teacher", "teacher"),
+        ("ask_admin", "admin"),
+    ],
+)
+def test_kb_ask_api_all_roles_return_answer_citations_and_retrieval(
+    db, kb_answer_api, monkeypatch, username, role
+):
+    high = _citation(1, 0.90, "开放时间每天八点到二十二点")
+    low = _citation(2, 0.60, "补充说明")
+    _patch_search(monkeypatch, _search_response([high, low], duration_ms=14))
+    llm = _StubLlm(content="开放时间见[1][2]。")
+    _patch_answer_llm(monkeypatch, llm)
+    user = _user(db, username, role)
+    headers = _login(kb_answer_api.client, user.username)
+
+    response = kb_answer_api.client.post(
+        "/api/kb/ask",
+        json={"question": "开放时间？"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["code"] == 200
+    data = body["data"]
+    assert data["answer"] == "开放时间见[1][2]。"
+    assert data["has_answer"] is True
+    assert data["answer_degraded"] is False
+    assert [item["chunk_id"] for item in data["citations"]] == [1, 2]
+    assert data["retrieval"]["count"] == 2
+    assert data["retrieval"]["degraded"] is False
+    assert data["retrieval"]["retrieval_method"] == "hybrid"
+    assert data["retrieval"]["latency_ms"] == 14
+    assert len(llm.calls) == 1
+
+
+def test_kb_ask_api_requires_login(db, kb_answer_api):
+    response = kb_answer_api.client.post(
+        "/api/kb/ask",
+        json={"question": "开放时间？"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == 401
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"question": ""},
+        {"question": "   \t\n"},
+        {"question": "问" * 501},
+        {"question": "开放时间？", "top_k": 0},
+        {"question": "开放时间？", "top_k": 11},
+    ],
+)
+def test_kb_ask_api_validation_422(db, kb_answer_api, payload):
+    user = _user(db, "ask_student", "student")
+    headers = _login(kb_answer_api.client, user.username)
+
+    response = kb_answer_api.client.post(
+        "/api/kb/ask",
+        json=payload,
+        headers=headers,
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == 422
+
+
+def test_kb_ask_api_no_result_returns_200_without_calling_llm(
+    db, kb_answer_api, monkeypatch
+):
+    _patch_search(
+        monkeypatch,
+        _search_response(
+            [],
+            degraded=False,
+            method=RETRIEVAL_METHOD.HYBRID,
+            duration_ms=4,
+        ),
+    )
+    llm = _StubLlm()
+    _patch_answer_llm(monkeypatch, llm)
+    user = _user(db, "ask_student", "student")
+    headers = _login(kb_answer_api.client, user.username)
+
+    response = kb_answer_api.client.post(
+        "/api/kb/ask",
+        json={"question": "量子纠缠"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["code"] == 200
+    data = body["data"]
+    assert data["answer"] == "没有找到知识库依据"
+    assert data["has_answer"] is False
+    assert data["answer_degraded"] is False
+    assert data["citations"] == []
+    assert data["retrieval"]["count"] == 0
+    assert data["retrieval"]["degraded"] is False
+    assert data["retrieval"]["latency_ms"] == 4
+    assert llm.calls == []
+
+
+def test_kb_ask_api_llm_failure_returns_200_degraded_with_citations(
+    db, kb_answer_api, monkeypatch
+):
+    high = _citation(1, 0.90, "高分片段")
+    low = _citation(2, 0.60, "低分片段")
+    _patch_search(monkeypatch, _search_response([low, high], duration_ms=10))
+    llm = _StubLlm(exc=RuntimeError("llm unavailable"))
+    _patch_answer_llm(monkeypatch, llm)
+    user = _user(db, "ask_student", "student")
+    headers = _login(kb_answer_api.client, user.username)
+
+    response = kb_answer_api.client.post(
+        "/api/kb/ask",
+        json={"question": "开放时间？"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["code"] == 200
+    data = body["data"]
+    assert data["answer_degraded"] is True
+    assert data["has_answer"] is True
+    assert data["answer"].startswith("大模型暂时不可用")
+    assert [item["chunk_id"] for item in data["citations"]] == [1, 2]
+    assert data["retrieval"]["count"] == 2
+    assert data["retrieval"]["degraded"] is False
+    assert len(llm.calls) == 1
+
+
+def test_kb_ask_api_retrieval_exception_returns_503_without_internal_details(
+    db, kb_answer_api, monkeypatch
+):
+    _patch_search(
+        monkeypatch,
+        exc=RuntimeError("SECRET_INTERNAL_STACK_TOKEN"),
+    )
+    llm = _StubLlm()
+    _patch_answer_llm(monkeypatch, llm)
+    user = _user(db, "ask_student", "student")
+    headers = _login(kb_answer_api.client, user.username)
+
+    response = kb_answer_api.client.post(
+        "/api/kb/ask",
+        json={"question": "开放时间？"},
+        headers=headers,
+    )
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["code"] == 503
+    assert body["message"] == "知识库暂时不可用"
+    assert "SECRET_INTERNAL_STACK_TOKEN" not in response.text
+    assert "Traceback" not in response.text
+    assert "RuntimeError" not in response.text
+    assert llm.calls == []

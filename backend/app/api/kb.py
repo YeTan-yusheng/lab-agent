@@ -6,9 +6,10 @@ from app.core.permissions import Capability
 from app.core.response import Response
 from app.dependencies.auth import require_capability
 from app.models.user import User
-from app.schemas.kb import KbSearchRequest, KbUpdateRequest
+from app.schemas.kb import KbSearchRequest, KbUpdateRequest, KbAskRequest
 from app.services import kb_document_service
 from app.services import kb_retrieval_service
+from app.services import kb_answer_service
 
 router = APIRouter(prefix="/kb", tags=["知识库管理"])
 
@@ -145,6 +146,24 @@ def search_kb(
         embedding_service=getattr(request.app.state, "kb_embedding_service", None),
         document_ids=payload.document_ids,
         top_k=payload.top_k,
+        request_id=request.state.request_id,
+    )
+    return Response.success(data=result)
+
+
+@router.post("/ask")
+def ask_kb(
+    payload: KbAskRequest,
+    request: Request,
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    result = kb_answer_service.ask_kb(
+        db,
+        payload.question,
+        top_k=payload.top_k,
+        vector_store=getattr(request.app.state, "kb_vector_store", None),
+        embedding_service=getattr(request.app.state, "kb_embedding_service", None),
         request_id=request.state.request_id,
     )
     return Response.success(data=result)
