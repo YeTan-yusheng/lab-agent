@@ -9,7 +9,8 @@ const api = vi.hoisted(() => ({
   uploadKbDocumentsBatch: vi.fn(),
   updateKbDocument: vi.fn(),
   deleteKbDocument: vi.fn(),
-  reindexKbDocument: vi.fn()
+  reindexKbDocument: vi.fn(),
+  searchKb: vi.fn()
 }))
 
 vi.mock('@/api/kb', () => api)
@@ -18,11 +19,12 @@ vi.mock('element-plus', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    ElMessage: { success: vi.fn(), warning: vi.fn() },
+    ElMessage: { success: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn() },
     ElMessageBox: { confirm: vi.fn().mockResolvedValue() }
   }
 })
 
+import { ElMessage } from 'element-plus'
 import KnowledgeBase from '@/views/KnowledgeBase.vue'
 
 const UploadStub = {
@@ -63,7 +65,8 @@ function mountPage() {
     global: {
       stubs: {
         ...resourceStubs,
-        'el-upload': UploadStub
+        'el-upload': UploadStub,
+        'el-alert': { template: '<div class="alert"><slot /></div>' }
       },
       directives: { loading: {} }
     }
@@ -87,6 +90,20 @@ describe('KnowledgeBase 知识库管理页', () => {
     api.updateKbDocument.mockResolvedValue({ data: {} })
     api.deleteKbDocument.mockResolvedValue({ data: null })
     api.reindexKbDocument.mockResolvedValue({ data: {} })
+    api.searchKb.mockResolvedValue({
+      data: {
+        query: '',
+        results: [],
+        total: 0,
+        duration_ms: 0,
+        degraded: false,
+        retrieval_method: 'empty'
+      }
+    })
+    ElMessage.success.mockClear()
+    ElMessage.warning.mockClear()
+    ElMessage.info.mockClear()
+    ElMessage.error.mockClear()
   })
 
   it('loads and renders knowledge documents', async () => {
@@ -161,5 +178,160 @@ describe('KnowledgeBase 知识库管理页', () => {
     await flushPromises()
 
     expect(api.deleteKbDocument).toHaveBeenCalledWith(1)
+  })
+
+  it('runs retrieval debug and renders hits', async () => {
+    api.searchKb.mockResolvedValue({
+      data: {
+        query: '开放时间',
+        results: [
+          {
+            title: '开放时间',
+            source_name: '开放时间.md',
+            heading: '实验室开放时间',
+            document_id: 1,
+            chunk_id: 12,
+            score: 0.4567,
+            vector_score: 0.8,
+            bm25_score: 2.3456,
+            snippet: '实验室开放时间为每天八点到二十二点'
+          }
+        ],
+        total: 1,
+        duration_ms: 12,
+        degraded: false,
+        retrieval_method: 'hybrid'
+      }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await findButton(wrapper, '检索调试').trigger('click')
+    await nextTick()
+    await wrapper.find('input[placeholder="请输入查询内容"]').setValue('  开放时间  ')
+    await findButton(wrapper, '检索').trigger('click')
+    await flushPromises()
+
+    expect(api.searchKb).toHaveBeenCalledWith({ query: '开放时间', top_k: 5 })
+    const dialogText = wrapper.find('.dialog').text()
+    expect(dialogText).toContain('开放时间.md')
+    expect(dialogText).toContain('实验室开放时间')
+    expect(dialogText).toContain('实验室开放时间为每天八点到二十二点')
+    expect(dialogText).toContain('0.4567')
+    expect(dialogText).toContain('0.8000')
+    expect(dialogText).toContain('2.3456')
+    expect(dialogText).toContain('命中总数：1')
+    expect(dialogText).toContain('耗时：12 ms')
+    expect(dialogText).toContain('检索模式：hybrid')
+
+    await findButton(wrapper, '检索调试').trigger('click')
+    await nextTick()
+    const resetText = wrapper.find('.dialog').text()
+    expect(resetText).toContain('命中总数：0')
+    expect(resetText).toContain('耗时：0 ms')
+    expect(resetText).toContain('检索模式：-')
+  })
+
+  it('shows degraded hint when retrieval falls back to bm25_only', async () => {
+    api.searchKb.mockResolvedValue({
+      data: {
+        query: '开放时间',
+        results: [
+          {
+            title: '开放时间',
+            source_name: '开放时间.md',
+            heading: '实验室开放时间',
+            document_id: 1,
+            chunk_id: 12,
+            score: 0.4567,
+            vector_score: null,
+            bm25_score: 2.3456,
+            snippet: '实验室开放时间为每天八点到二十二点'
+          }
+        ],
+        total: 1,
+        duration_ms: 8,
+        degraded: true,
+        retrieval_method: 'bm25_only'
+      }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await findButton(wrapper, '检索调试').trigger('click')
+    await nextTick()
+    await wrapper.find('input[placeholder="请输入查询内容"]').setValue('开放时间')
+    await findButton(wrapper, '检索').trigger('click')
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('降级')
+    expect(text).toContain('BM25')
+    expect(text).toContain('命中总数：1')
+    expect(text).toContain('耗时：8 ms')
+    expect(text).toContain('检索模式：bm25_only')
+  })
+
+  it('shows empty message when retrieval has no results', async () => {
+    api.searchKb.mockResolvedValue({
+      data: {
+        query: '量子纠缠',
+        results: [],
+        total: 0,
+        duration_ms: 5,
+        degraded: false,
+        retrieval_method: 'hybrid'
+      }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await findButton(wrapper, '检索调试').trigger('click')
+    await nextTick()
+    await wrapper.find('input[placeholder="请输入查询内容"]').setValue('量子纠缠')
+    await findButton(wrapper, '检索').trigger('click')
+    await flushPromises()
+
+    expect(api.searchKb).toHaveBeenCalledWith({ query: '量子纠缠', top_k: 5 })
+    expect(ElMessage.info).toHaveBeenCalledWith('未找到相关文档')
+    const text = wrapper.text()
+    expect(text).toContain('命中总数：0')
+    expect(text).toContain('耗时：5 ms')
+    expect(text).toContain('检索模式：hybrid')
+  })
+
+  it('blocks empty retrieval query before calling the API', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await findButton(wrapper, '检索调试').trigger('click')
+    await nextTick()
+    await findButton(wrapper, '检索').trigger('click')
+    await flushPromises()
+
+    expect(api.searchKb).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith('请输入查询内容')
+
+    ElMessage.warning.mockClear()
+    await wrapper.find('input[placeholder="请输入查询内容"]').setValue('   ')
+    await findButton(wrapper, '检索').trigger('click')
+    await flushPromises()
+
+    expect(api.searchKb).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith('请输入查询内容')
+  })
+
+  it('shows error message when retrieval request fails', async () => {
+    api.searchKb.mockRejectedValue(new Error('network error'))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await findButton(wrapper, '检索调试').trigger('click')
+    await nextTick()
+    await wrapper.find('input[placeholder="请输入查询内容"]').setValue('开放时间')
+    await findButton(wrapper, '检索').trigger('click')
+    await flushPromises()
+
+    expect(ElMessage.error).toHaveBeenCalledWith('检索失败，请稍后重试')
   })
 })

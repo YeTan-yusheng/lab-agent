@@ -40,6 +40,7 @@
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button :icon="Refresh" @click="handleReset">重置</el-button>
         <el-button type="success" :icon="Upload" @click="openUpload">上传文档</el-button>
+        <el-button type="warning" :icon="Operation" @click="handleDebug">检索调试</el-button>
       </div>
 
       <el-table
@@ -138,20 +139,67 @@
         <el-button type="primary" :loading="formLoading" @click="submitUpload"> 上传 </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="debugDialogVisible" title="检索调试" width="90%" top="60px">
+      <div style="margin-bottom: 18px">
+        <el-input
+          v-model="debugForm.query"
+          placeholder="请输入查询内容"
+          style="width: 400px; margin-right: 15px"
+          @keyup.enter="submitRetrieval"
+        />
+        <div style="display: inline-block; margin-right: 15px">
+          <span style="margin-right: 8px">top_k:</span>
+          <el-input-number v-model="debugForm.top_k" :min="1" :max="10" />
+        </div>
+        <el-button type="primary" :loading="formLoading" @click="submitRetrieval"> 检索 </el-button>
+      </div>
+
+      <el-alert v-if="debugDegraded" type="warning" :closable="false" style="margin-bottom: 12px">
+        向量检索不可用，当前已降级为 BM25 检索
+      </el-alert>
+
+      <div class="debug-summary" style="margin-bottom: 10px; color: #606266; font-size: 13px">
+        <span>命中总数：{{ debugSummary.total }}</span>
+        <span style="margin-left: 16px">耗时：{{ debugSummary.duration_ms }} ms</span>
+        <span style="margin-left: 16px">检索模式：{{ debugSummary.retrieval_method || '-' }}</span>
+      </div>
+
+      <el-table
+        :data="pagedResultList"
+        size="small"
+        height="650px"
+        :header-cell-style="{ backgroundColor: '#f5f7fa', color: '#333' }"
+      >
+        <el-table-column prop="title" label="标题" width="200" />
+        <el-table-column prop="source_name" label="来源" width="200" />
+        <el-table-column prop="heading" label="章节" width="260" />
+        <el-table-column prop="document_id" label="文档id" width="100" />
+        <el-table-column prop="chunk_id" label="分块id" width="100" />
+        <el-table-column prop="score" label="融合分数" width="100" />
+        <el-table-column prop="vector_score" label="向量分数" width="100" />
+        <el-table-column prop="bm25_score" label="bm25分数" width="100" />
+        <el-table-column prop="snippet" label="片段" />
+        <template #empty>
+          <el-empty description="没有找到知识库依据" />
+        </template>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, Search, UploadFilled, Upload } from '@element-plus/icons-vue'
+import { Refresh, Search, UploadFilled, Upload, Operation } from '@element-plus/icons-vue'
 import {
   deleteKbDocument,
   getKbDocumentPageList,
   reindexKbDocument,
   updateKbDocument,
   uploadKbDocument,
-  uploadKbDocumentsBatch
+  uploadKbDocumentsBatch,
+  searchKb
 } from '@/api/kb'
 import { usePagination } from '@/composables/usePagination'
 
@@ -166,6 +214,11 @@ const formLoading = ref(false)
 const fileList = ref([])
 const selectedFiles = ref([])
 const form = reactive({ title: '', status: 1 })
+const debugDialogVisible = ref(false)
+const debugForm = reactive({ query: '', top_k: 5 })
+const pagedResultList = ref([])
+const debugDegraded = ref(false)
+const debugSummary = reactive({ total: 0, duration_ms: 0, retrieval_method: '' })
 
 const statusText = (value) => ({ 0: '草稿', 1: '启用', 2: '停用' })[value] || value
 const statusTagType = (value) => ({ 0: 'info', 1: 'success', 2: 'warning' })[value] || 'info'
@@ -301,6 +354,50 @@ async function handleDelete(row) {
     await load()
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') throw error
+  }
+}
+
+function handleDebug() {
+  debugForm.query = ''
+  debugForm.top_k = 5
+  pagedResultList.value = []
+  debugDegraded.value = false
+  debugSummary.total = 0
+  debugSummary.duration_ms = 0
+  debugSummary.retrieval_method = ''
+  debugDialogVisible.value = true
+}
+
+async function submitRetrieval() {
+  if (!debugForm.query.trim()) {
+    ElMessage.warning('请输入查询内容')
+    return
+  }
+  formLoading.value = true
+  try {
+    const res = await searchKb({ query: debugForm.query.trim(), top_k: debugForm.top_k })
+
+    const data = res.data
+    debugDegraded.value = Boolean(data.degraded)
+    debugSummary.total = data.total ?? 0
+    debugSummary.duration_ms = data.duration_ms ?? 0
+    debugSummary.retrieval_method = data.retrieval_method || ''
+
+    if (data.total === 0) {
+      pagedResultList.value = []
+      ElMessage.info('未找到相关文档')
+    } else {
+      pagedResultList.value = data.results.map((item) => ({
+        ...item,
+        score: item.score == null ? '-' : Number(item.score).toFixed(4),
+        vector_score: item.vector_score == null ? '-' : Number(item.vector_score).toFixed(4),
+        bm25_score: item.bm25_score == null ? '-' : Number(item.bm25_score).toFixed(4)
+      }))
+    }
+  } catch {
+    ElMessage.error('检索失败，请稍后重试')
+  } finally {
+    formLoading.value = false
   }
 }
 

@@ -52,3 +52,11 @@ export function reindexKbDocument(documentId) {
     method: 'post'
   })
 }
+
+export function searchKb(data) {
+  return request({
+    url: '/api/kb/search',
+    method: 'post',
+    data
+  })
+}
