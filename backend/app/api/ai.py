@@ -26,6 +26,8 @@ def chat(
 ):
     user_id = current_user.id
     request_id = request.state.request_id
+    kb_embedding_service = getattr(request.app.state, "kb_embedding_service", None)
+    kb_vector_store = getattr(request.app.state, "kb_vector_store", None)
 
     async def event_generator():
         with SessionLocal() as db:
@@ -36,7 +38,12 @@ def chat(
                 )
                 return
             async for event in agent_service.stream_agent(
-                db, stream_user, data, request_id=request_id
+                db,
+                stream_user,
+                data,
+                request_id=request_id,
+                embedding_service=kb_embedding_service,
+                vector_store=kb_vector_store,
             ):
                 yield _sse_line(event)
 

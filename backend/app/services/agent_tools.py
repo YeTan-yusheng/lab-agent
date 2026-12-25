@@ -2,6 +2,7 @@ import logging
 import json
 from dataclasses import dataclass
 from collections.abc import Callable
+from typing import Any
 import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,7 +10,7 @@ from langchain_core.tools import tool
 from datetime import datetime
 
 from app.models.user import User, UserRoles
-from app.services import kb_service, lab_service, equipment_service, reservation_service
+from app.services import lab_service, equipment_service, reservation_service
 from app.schemas.reservation import ReservationCreateRequest
 from app.core.exceptions import BusinessException
 from app.core.permissions import (
@@ -24,8 +25,11 @@ from app.services.audit_service import (
     add_success_tool_calling_audit,
     write_failed_tool_calling_audit,
 )
+from app.schemas.kb import KbSearchResponse
+from app.services import kb_retrieval_service
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class ToolContext:
@@ -34,6 +38,8 @@ class ToolContext:
     request_id: str
     thread_id: str | None = None
     audit_session_factory: Callable = SessionLocal
+    embedding_service: Any | None = None
+    vector_store: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +220,65 @@ def visible_specs(profile: RoleProfile) -> list[ToolSpec]:
     return [spec for spec in TOOL_SPECS if profile.has(spec.required_capability)]
 
 
+def _format_kb_search_result(result: KbSearchResponse, request_id: str) -> str:
+    """格式化知识库检索结果为字符串"""
+    logger.info(
+        f"知识库查询成功",
+        extra={
+            "request_id": request_id,
+            "query_len": len(result.query),
+            "hit_count": len(result.results),
+            "degraded": result.degraded,
+            "duration_ms": result.duration_ms,
+        },
+    )
+    if len(result.results) == 0:
+        return json.dumps(
+            {
+                "ok": True,
+                "code": 200,
+                "has_answer": False,
+                "message": "没有找到知识库依据",
+                "degraded": result.degraded,
+                "retrieval_method": result.retrieval_method.value,
+                "total": 0,
+                "citations": [],
+            },
+            ensure_ascii=False,
+        )
+
+    return json.dumps(
+        {
+            "ok": True,
+            "code": 200,
+            "has_answer": True,
+            "message": f"找到 {len(result.results)} 条知识库依据",
+            "degraded": result.degraded,
+            "retrieval_method": result.retrieval_method.value,
+            "total": len(result.results),
+            "citations": [
+                {
+                    "index": index,
+                    "citation_id": item.citation_id,
+                    "document_id": item.document_id,
+                    "chunk_id": item.chunk_id,
+                    "chunk_index": item.chunk_index,
+                    "title": item.title,
+                    "source_name": item.source_name,
+                    "heading": item.heading if item.heading is not None else "",
+                    "content": item.content,
+                    "snippet": item.snippet,
+                    "score": item.score,
+                    "vector_score": item.vector_score,
+                    "bm25_score": item.bm25_score,
+                }
+                for index, item in enumerate(result.results, start=1)
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
 def _build_all_tools(context: ToolContext):
     """构建所有工具的实现，返回一个列表，后续会根据用户角色权限过滤"""
     db = context.db
@@ -227,7 +292,16 @@ def _build_all_tools(context: ToolContext):
         return _execute_tool(
             context,
             TOOL_SPEC_BY_NAME["search_lab_docs"],
-            lambda: kb_service.search(query) or "没有找到相关资料",
+            lambda: _format_kb_search_result(
+                kb_retrieval_service.search_kb(
+                    db,
+                    query,
+                    vector_store=context.vector_store,
+                    embedding_service=context.embedding_service,
+                    request_id=context.request_id,
+                ),
+                request_id=context.request_id,
+            ),
         )
 
     @tool
@@ -383,6 +457,8 @@ def build_tools(
     current_user: User,
     profile: RoleProfile | None = None,
     *,
+    embedding_service: Any | None = None,
+    vector_store: Any | None = None,
     request_id: str | None = None,
     thread_id: str | None = None,
     audit_session_factory: Callable = SessionLocal,
@@ -396,6 +472,8 @@ def build_tools(
         request_id=request_id or uuid.uuid4().hex,
         thread_id=thread_id,
         audit_session_factory=audit_session_factory,
+        embedding_service=embedding_service,
+        vector_store=vector_store,
     )
     all_tools = _build_all_tools(context)
     visible_names = {spec.name for spec in visible_specs(profile)}
