@@ -162,7 +162,7 @@ def search_kb(
         vector_hits=retrieval_candidates,
         bm25_hits=bm25_candidates,
         k=settings.kb_rrf_k,
-        top_k=max(settings.kb_vector_top_k, effective_top_k),
+        top_k=effective_top_k,
         max_chunks_per_document=settings.kb_max_chunks_per_document,
     )
 

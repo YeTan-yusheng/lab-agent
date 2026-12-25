@@ -154,9 +154,7 @@ def _hit(chunk: KbChunk, score: float) -> VectorSearchHit:
 def test_bm25_keyword_hit_returns_matching_chunk(db):
     document = _document(db, source_name="设备分布.md", title="设备分布")
     target = _chunk(db, document, "B305 实验室配备离心机", heading="设备清单")
-    other = _chunk(
-        db, document, "普通实验室需要提前预约", index=1, heading="预约说明"
-    )
+    other = _chunk(db, document, "普通实验室需要提前预约", index=1, heading="预约说明")
     db.commit()
     store = _StubVectorStore([])
     embedding = _StubEmbedding()
@@ -221,13 +219,9 @@ def test_vector_and_bm25_fusion_ranking(db):
 
 
 def test_policy_c_isolation_excludes_inactive_and_old_versions(db):
-    latest = _document(
-        db, source_name="隔离规则.md", title="最新隔离规则", version=2
-    )
+    latest = _document(db, source_name="隔离规则.md", title="最新隔离规则", version=2)
     latest_chunk = _chunk(db, latest, "隔离关键词 最新规则")
-    old = _document(
-        db, source_name="隔离规则.md", title="旧隔离规则", version=1
-    )
+    old = _document(db, source_name="隔离规则.md", title="旧隔离规则", version=1)
     old_chunk = _chunk(db, old, "隔离关键词 旧版本")
 
     draft = _document(
@@ -570,9 +564,7 @@ def test_citation_heading_none_is_preserved(db):
     assert response.results[0].snippet
 
 
-def test_embedding_service_none_degrades_to_bm25_only_without_query_log(
-    db, caplog
-):
+def test_embedding_service_none_degrades_to_bm25_only_without_query_log(db, caplog):
     document = _document(db, source_name="开放时间.md", title="开放时间")
     chunk = _chunk(db, document, "开放时间每天八点到二十二点", heading="开放时间")
     db.commit()
@@ -600,7 +592,7 @@ def test_embedding_service_none_degrades_to_bm25_only_without_query_log(
     assert "无嵌入机密" not in caplog.text
 
 
-def test_top_k_uses_max_of_search_and_vector_top_k(db):
+def test_top_k_limits_returned_results(db):
     for index in range(4):
         document = _document(
             db,
@@ -615,57 +607,26 @@ def test_top_k_uses_max_of_search_and_vector_top_k(db):
         )
     db.commit()
     settings = _settings(
-        kb_search_top_k=2,
-        kb_vector_top_k=2,
+        kb_search_top_k=5,
+        kb_vector_top_k=10,
         kb_max_chunks_per_document=2,
     )
 
-    default = search_kb(
-        db,
-        "截断关键词",
-        vector_store=_StubVectorStore([]),
-        embedding_service=_StubEmbedding(),
-        settings=settings,
-    )
-    assert default is not None
-    assert len(default.results) == 2
-    assert default.total == 2
+    for limit in (1, 2, 3):
+        store = _StubVectorStore([])
+        response = search_kb(
+            db,
+            "截断关键词",
+            vector_store=store,
+            embedding_service=_StubEmbedding(),
+            top_k=limit,
+            settings=settings,
+        )
 
-    one = search_kb(
-        db,
-        "截断关键词",
-        vector_store=_StubVectorStore([]),
-        embedding_service=_StubEmbedding(),
-        top_k=1,
-        settings=settings,
-    )
-    assert one is not None
-    assert len(one.results) == 2
-    assert one.total == 2
-
-    three = search_kb(
-        db,
-        "截断关键词",
-        vector_store=_StubVectorStore([]),
-        embedding_service=_StubEmbedding(),
-        top_k=3,
-        settings=settings,
-    )
-    assert three is not None
-    assert len(three.results) == 3
-    assert three.total == 3
-
-    larger = search_kb(
-        db,
-        "截断关键词",
-        vector_store=_StubVectorStore([]),
-        embedding_service=_StubEmbedding(),
-        top_k=10,
-        settings=settings,
-    )
-    assert larger is not None
-    assert len(larger.results) == 4
-    assert larger.total == 4
+        assert response is not None
+        assert len(response.results) == limit
+        assert response.total == limit
+        assert store.calls[0]["top_k"] == 10
 
 
 @pytest.fixture()
