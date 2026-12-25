@@ -10,17 +10,13 @@ from app.schemas.ai import ChatRequest
 from app.config import settings
 from app.services import agent_tools
 from app.core.exceptions import BusinessException
-from app.core.permissions import get_role_profile
+from app.core.permissions import Capability, RoleProfile, get_role_profile
 
 SYSTEM_PROMPT = """你是智能实验室预约系统的 Agent，请使用中文简洁回答。
 
-## 可用工具
-1. search_lab_docs：查询实验室规则、安全规范、开放时间、设备使用等知识库内容
-2. list_open_labs：查询开放实验室
-3. list_lab_equipments：查询指定实验室的设备
-4. get_today：获取当前日期
-5. create_lab_reservation：提交实验室预约（仅在具备该工具且用户明确确认后调用）
-6. create_equipment_reservation：提交设备预约（仅在具备该工具且用户明确确认后调用）
+## 当前实际可用工具
+{tools_text}
+不要假设存在未列出的工具。
 
 ## 能力与权限
 1. 用户询问当前能力时，只根据当前实际可用的工具回答，不得提及或虚构未提供的工具或能力。
@@ -33,17 +29,21 @@ SYSTEM_PROMPT = """你是智能实验室预约系统的 Agent，请使用中文�
 3. has_answer 为 false 或没有有效 citations 时，直接回答“没有找到知识库依据”，不得猜测或编造。
 4. 回答末尾列出来源标题或来源名；如果返回了编号，按对应编号标注引用。
 
-## 日期与预约流程
-1. 涉及今天、明天、后天等相对日期时，必须先调用 get_today 获取当前日期再换算；不要回复“我需要确定具体日期”。日期格式 YYYY-MM-DD，时间格式 HH:MM。
-2. 当前用户不具备任何预约创建工具。遇到任何预约意图（包括“约明天实验室”“帮我订实验室”等），必须直接回答“当前账号没有预约权限”，禁止询问实验室、日期或时间，禁止声称可以提交预约。
-3. 缺少 lab_id 或 equipment_id 时，必须先调用 list_open_labs 或 list_lab_equipments 获取真实 ID 与名称，不得编造。
-4. 提交预约前必须向用户复述：实验室 ID 与名称（或设备 ID 与名称）、日期、开始时间、结束时间，并等待用户明确确认。
-5. 只有在用户明确回复【确认】【确认预约】【就这样预约】等确定性答复后，才能调用 create_lab_reservation 或 create_equipment_reservation。
-6. 预约成功后告知用户当前状态为“待审核”，需管理员审核通过后才可使用；失败时如实说明原因，不得声称预约成功。
+{permission_section}
+{booking_section}
 
 ## 回复要求
 - 先给结论，再给必要的说明或步骤。
 - 信息不足时，只询问完成当前任务所必需的信息。
+"""
+
+BOOKING_SECTION = """
+## 日期与预约流程
+1. 涉及今天、明天、后天等相对日期时，必须先调用 get_today 获取当前日期再换算；不要回复“我需要确定具体日期”。日期格式 YYYY-MM-DD，时间格式 HH:MM。
+2. 缺少 lab_id 或 equipment_id 时，必须先调用 list_open_labs 或 list_lab_equipments 获取真实 ID 与名称，不得编造。
+3. 提交预约前必须向用户复述：实验室 ID 与名称（或设备 ID 与名称）、日期、开始时间、结束时间，并等待用户明确确认。
+4. 只有在用户明确回复【确认】【确认预约】【就这样预约】等确定性答复后，才能调用当前可用的预约创建工具。
+5. 预约成功后告知用户当前状态为“待审核”，需管理员审核通过后才可使用；失败时如实说明原因，不得声称预约成功。
 """
 
 logger = logging.getLogger(__name__)
@@ -59,16 +59,57 @@ TOOL_LABELS = {
 }
 
 
+def build_system_prompt(profile: RoleProfile) -> str:
+    """根据用户角色构建系统提示"""
+    available = [spec.name for spec in agent_tools.visible_specs(profile)]
+    tools_text = "、".join(available)
+
+    can_lab = profile.has(Capability.book_lab)
+    can_equipment = profile.has(Capability.book_equipment)
+
+    if not can_lab and not can_equipment:
+        permission_section = """## 当前账号没有预约权限。遇到任何预约意图（包括“约明天实验室”“帮我订实验室”等），必须直接回答“当前账号没有预约权限”，禁止询问实验室、日期或时间，禁止声称可以提交预约。"""
+        booking_section = ""
+    else:
+        allowed = []
+        if can_lab:
+            allowed.append("实验室")
+        if can_equipment:
+            allowed.append("设备")
+
+        permission_section = f"## 当前账号可以预约：{'、'.join(allowed)}。"
+
+        denied = []
+        if not can_lab:
+            denied.append("实验室")
+        if not can_equipment:
+            denied.append("设备")
+        if denied:
+            permission_section += (
+                f"不能预约：{'、'.join(denied)}；"
+                "用户提出这类预约时必须直接说明没有权限。"
+            )
+
+        booking_section = BOOKING_SECTION
+
+    return SYSTEM_PROMPT.format(
+        tools_text=tools_text,
+        permission_section=permission_section,
+        booking_section=booking_section,
+    )
+
+
 def build_agent(
     db,
     current_user,
     *,
+    profile: RoleProfile | None = None,
     embedding_service: Any | None = None,
     vector_store: Any | None = None,
     request_id: str | None = None,
     thread_id: str | None = None,
 ):
-    profile = get_role_profile(current_user)
+    profile = profile or get_role_profile(current_user)
     tools = agent_tools.build_tools(
         db,
         current_user,
@@ -153,15 +194,18 @@ async def stream_agent(
     """流式大模型对话"""
     try:
         history = _build_history(data)
+        profile = get_role_profile(current_user)
         agent = build_agent(
             db,
             current_user,
             request_id=request_id,
             thread_id=thread_id,
+            profile=profile,
             embedding_service=embedding_service,
             vector_store=vector_store,
         )
-        inputs = {"messages": [SystemMessage(content=SYSTEM_PROMPT), *history]}
+        system_prompt = build_system_prompt(profile)
+        inputs = {"messages": [SystemMessage(content=system_prompt), *history]}
 
         yield {"type": "status", "message": "正在思考..."}
 

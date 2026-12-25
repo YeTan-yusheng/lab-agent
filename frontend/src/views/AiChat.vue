@@ -78,7 +78,7 @@
 
 <script setup>
 import { chatStreamApi } from '@/api/ai'
-import { ref, reactive, nextTick } from 'vue'
+import { ref, reactive, nextTick, computed } from 'vue'
 import { marked } from 'marked'
 import { ElMessage } from 'element-plus'
 import DOMPurify from 'dompurify' // 过滤危险的 HTML，防止 XSS 攻击
@@ -86,11 +86,23 @@ import { useUser } from '@/utils/user'
 import { Capability } from '@/utils/permissions'
 
 const { can } = useUser()
+const canBookLab = computed(() => can(Capability.BOOK_LAB))
+const canBookEqu = computed(() => can(Capability.BOOK_EQUIPMENT))
+const assistantContent = computed(() => {
+  if (canBookLab.value && canBookEqu.value) {
+    return '你好，我是实验室预约助手。可以帮你查询规则和开放实验室，也可以帮你预约实验室或设备。'
+  } else if (canBookLab.value) {
+    return '你好，我是实验室预约助手。可以帮你查询规则和开放实验室，也可以帮你预约实验室。'
+  } else if (canBookEqu.value) {
+    return '你好，我是实验室预约助手。可以帮你查询规则和开放设备，也可以帮你预约设备。'
+  } else {
+    return '你好，我是实验室预约助手。可以帮你查询规则和开放实验室和设备。'
+  }
+})
 const messages = ref([
   {
     role: 'assistant',
-    content:
-      '你好，我是实验室预约助手。可以问规则和开放实验室，也可以说「帮我预约明天下午的实验室」，确认后我会帮你提交。'
+    content: assistantContent
   }
 ])
 const input = ref('')
