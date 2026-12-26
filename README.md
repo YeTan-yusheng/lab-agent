@@ -1,19 +1,19 @@
 # 智能实验室预约系统
 
-基于 FastAPI + Vue 3 + MySQL 的实验室/设备预约系统，包含角色权限、预约规则与并发控制、审核/取消/过期生命周期、站内信、邮件 outbox、操作记录和 LangGraph Agent。
+基于 FastAPI + Vue 3 + MySQL 的实验室/设备预约系统，包含角色权限、预约规则与并发控制、审核/取消/过期生命周期、站内信、邮件 outbox、操作记录、知识库管理与混合检索 RAG 问答，以及 LangGraph Agent。
 
 ## 技术栈
 
 - 后端：FastAPI、SQLAlchemy 2、Alembic、MySQL 8、pytest
 - 前端：Vue 3、Vite、Element Plus、Vitest
-- Agent：LangGraph、LangChain OpenAI 兼容接口
-- 知识库：Chroma + MySQL 文档/chunk 元数据，纯函数分块、Embedding 客户端与后台索引 Worker（M6-U0–U2 已完成）
+- Agent：LangGraph、LangChain OpenAI 兼容接口（按角色动态生成系统提示词，工具权限复核与审计）
+- 知识库：Chroma + MySQL 文档/chunk 元数据，纯函数分块、Embedding 客户端、后台索引 Worker、BM25 + 向量混合检索、引用问答、检索调试与离线评测
 - 部署：Docker Compose、Nginx
 
 ## 目录
 
 ```text
-backend/    FastAPI 后端、迁移、seed、测试
+backend/    FastAPI 后端、迁移、seed、知识库语料与离线评测、测试
 frontend/   Vue 3 前端
 compose.yaml
 .github/workflows/ci.yml
@@ -125,7 +125,18 @@ docker compose run --rm backend python -m scripts.init_kb_corpus --target main
 
 常用参数：`--dry-run` 只扫描并汇报计划；`--no-index` 只导入不调用 embedding；`--rebuild --collection-name <新集合名>` 蓝绿重建。本地开发对应命令为 `.venv/Scripts/python -m scripts.init_kb_corpus --target main`。
 
-### 5. 日志与停止
+### 5. 知识库离线评测（可选）
+
+内置评测数据集位于 `backend/eval/kb_eval_dataset.json`（40 条校园实验室真实场景问题，覆盖全部 21 篇内置语料并包含 8 条无答案题）。确保目标库已导入语料并配置好 `EMBEDDING_*` 后，在本地运行：
+
+```bash
+cd backend
+.venv/Scripts/python -m scripts.eval_kb --target main --fail-on-threshold
+```
+
+常用参数：`--target {test,main}`、`--dataset`、`--top-k`、`--with-llm`、`--output-dir`、`--fail-on-threshold`。默认在 `backend/eval/kb_eval_reports/` 输出 Markdown 与 JSON 双格式报告（报告目录已加入 `.gitignore`，不进版本库）。
+
+### 6. 日志与停止
 
 ```bash
 docker compose logs -f backend
@@ -135,7 +146,7 @@ docker compose down
 
 `docker compose down` 不删除 MySQL 数据卷；`docker compose down -v` 会删除数据卷，慎用。
 
-### 6. 数据卷
+### 7. 数据卷
 
 - `mysql_data`：MySQL 数据
 - `backend/data`：知识库和 Chroma 数据
@@ -170,10 +181,12 @@ CI 使用 MySQL service，不连接生产库，不打印密钥。
 
 - 数据库：`DATABASE_URL`、`TEST_DATABASE_URL`
 - JWT：`JWT_SECRET_KEY`、`JWT_EXPIRE_HOURS`
-- LLM：`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`
+- LLM：`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_TIMEOUT_SECONDS`
 - Embedding：`EMBEDDING_BACKEND`、`EMBEDDING_API_KEY`、`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`、`EMBEDDING_DIM`、`EMBEDDING_BATCH_SIZE`（默认 `8`，百炼 `text-embedding-v4` 单批上限为 `10`）、`EMBEDDING_TIMEOUT_SECONDS`、`EMBEDDING_MAX_RETRIES`
 - Chroma：`CHROMA_DB_PATH`、`CHROMA_COLLECTION_NAME`
 - 知识库索引 Worker：`KB_INDEX_WORKER_ENABLED`、`KB_INDEX_INTERVAL_SECONDS`、`KB_INDEX_BATCH_SIZE`、`KB_INDEX_MAX_MINUTES`
+- 知识库检索：`KB_SEARCH_TOP_K`、`KB_VECTOR_TOP_K`、`KB_BM25_TOP_K`、`KB_RRF_K`、`KB_MAX_CHUNKS_PER_DOCUMENT`、`KB_VECTOR_MIN_SCORE`、`KB_BM25_MIN_SCORE`（默认 `0.35 / 0.0` 适配测试库；接入百炼 `text-embedding-v4` 与内置语料时推荐 `0.60 / 22.0`）
+- 知识库评测：`KB_EVAL_DATASET_PATH`、`KB_EVAL_OUTPUT_DIR`
 - 邮件：`EMAIL_BACKEND`、`SMTP_*`、`EMAIL_WORKER_*`
 - 日志：`LOG_*`
 
@@ -182,7 +195,7 @@ CI 使用 MySQL service，不连接生产库，不打印密钥。
 - Compose 是单机演示/测试基线，不是生产高可用方案。
 - 未配置 HTTPS、域名和反向代理证书。
 - 未做数据库备份/恢复和告警平台。
-- 知识库已完成 M6-U0–U2（文档治理、分块、Embedding、Chroma 索引、后台 Worker、内置语料初始化）；混合检索与引用（U3）、问答与 Agent 接入（U4）仍在推进中，Agent 的 `search_lab_docs` 目前仍走旧 `kb_service` 演示链路，将在 U4 替换。
-- 本地 Ollama/FastEmbed embedding 尚未实现，当前支持百炼 `text-embedding-v4`（OpenAI 兼容）和测试用 `fake_embedding`。
-- 前端打包存在 >500 kB chunk 提醒，分包优化留到 M10。
-- 完整 E2E 和发布回滚在 M10 后续单元。
+- 本地 Ollama/FastEmbed embedding、扫描件 OCR、Cross-Encoder Rerank 精排与中文词级分词尚未接入，当前支持百炼 `text-embedding-v4`（OpenAI 兼容）和测试用 `fake_embedding`。
+- AI 对话暂未接入多轮会话持久化、服务端人工确认（HITL）审批流与 Token 用量统计。
+- 前端打包存在 >500 kB chunk 提醒，尚未做分包优化。
+- 尚未接入完整 E2E 和发布回滚流程。
