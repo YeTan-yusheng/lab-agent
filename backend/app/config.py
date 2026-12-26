@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     kb_max_chunks_per_document: int = 2
     kb_vector_min_score: float = 0.35
     kb_bm25_min_score: float = 0.0
+    kb_eval_dataset_path: str = str(BASE_DIR / "eval" / "kb_eval_dataset.json")
+    kb_eval_output_dir: str = str(BASE_DIR / "eval" / "kb_eval_reports")
     # 种子数据
     app_env: str = "development"
     seed_default_password: str | None = None

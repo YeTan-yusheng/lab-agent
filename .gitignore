@@ -121,6 +121,7 @@ backend/data/*
 !backend/data/kb/**
 # 上传的原文不进版本库，只保留内置语料
 backend/data/kb/uploads/
+backend/eval/kb_eval_reports/
 .workbuddy/
 uploads/
 *.sql

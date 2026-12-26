@@ -16,6 +16,7 @@ from app.models.kb_chunk import KbChunk
 from app.models.kb_document import KbDocument
 from app.models.user import User, UserRoles
 from app.schemas.kb import RETRIEVAL_METHOD
+from app.services import kb_retrieval_service
 from app.services.kb_index_service import VectorSearchHit
 from app.services.kb_retrieval_service import search_kb
 
@@ -85,6 +86,13 @@ def _settings(**overrides):
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+@pytest.fixture(autouse=True)
+def _stable_retrieval_settings(monkeypatch):
+    values = _settings()
+    for key, value in vars(values).items():
+        monkeypatch.setattr(kb_retrieval_service.settings, key, value)
 
 
 def _document(

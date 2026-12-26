@@ -1,0 +1,415 @@
+{
+  "version": "1.0",
+  "author": "lab-agent",
+  "created_at": "2026-12-26",
+  "description": "智能实验室预约系统离线检索评测数据集，共 40 条校园实验室真实场景问题（32 条可回答题覆盖全部 21 篇内置语料，8 条明确无答案题），包含精确规则/数字查询与口语化/同义表达，用于评估 Recall@5、MRR、引用正确率与无答案准确率。",
+  "cases": [
+    {
+      "id": "kb-eval-001",
+      "category": "开放时间",
+      "question": "计算机实验室和化学实验室每天分别几点开门、几点关门？",
+      "answerable": true,
+      "expected_sources": [
+        "开放时间.md",
+        "实验室预约与开放管理制度.pdf",
+        "实验室概览.md"
+      ]
+    },
+    {
+      "id": "kb-eval-002",
+      "category": "开放时间",
+      "question": "周末和法定节假日实验室会自动闭馆吗？闭馆日是按小时还是按自然日配置的？",
+      "answerable": true,
+      "expected_sources": [
+        "开放时间.md",
+        "实验室预约与开放管理制度.pdf",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-003",
+      "category": "开放时间",
+      "question": "预约当天剩余时间段时，系统按多少分钟粒度来计算可预约区间？",
+      "answerable": true,
+      "expected_sources": [
+        "开放时间.md",
+        "实验室预约与开放管理制度.pdf",
+        "系统使用指南.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-004",
+      "category": "预约规则",
+      "question": "已经审核通过的预约，最晚要在开始前多少小时才能自己取消？",
+      "answerable": true,
+      "expected_sources": [
+        "预约规则.md",
+        "实验室预约与开放管理制度.pdf",
+        "系统使用指南.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-005",
+      "category": "预约规则",
+      "question": "临时想换个时间做实验，系统能不能直接在原预约上改期？",
+      "answerable": true,
+      "expected_sources": [
+        "预约规则.md",
+        "实验室预约与开放管理制度.pdf",
+        "系统使用指南.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-006",
+      "category": "预约规则",
+      "question": "同时拥有教师和管理员角色的人审核自己提交的预约时，有什么特殊要求？",
+      "answerable": true,
+      "expected_sources": [
+        "预约规则.md",
+        "审核与管理员操作规范.md",
+        "实验室预约与开放管理制度.pdf",
+        "系统使用指南.md",
+        "预约系统用户操作手册.docx",
+        "实验室准入与培训.md"
+      ]
+    },
+    {
+      "id": "kb-eval-007",
+      "category": "预约规则",
+      "question": "预约状态值 0、1、2、3、4 分别代表什么状态？哪些状态会占用资源时段？",
+      "answerable": true,
+      "expected_sources": [
+        "预约规则.md",
+        "实验室预约与开放管理制度.pdf",
+        "系统使用指南.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-008",
+      "category": "实验室概览",
+      "question": "演示环境里的计算机实验室和化学实验室各能容纳多少人？配备的开发工作站配置和电子天平精度分别是多少？",
+      "answerable": true,
+      "expected_sources": [
+        "实验室概览.md"
+      ]
+    },
+    {
+      "id": "kb-eval-009",
+      "category": "实验室概览",
+      "question": "某台设备明明登记了好几台数量，为什么系统还是不允许同一时段多人同时预约？",
+      "answerable": true,
+      "expected_sources": [
+        "实验室概览.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-010",
+      "category": "设备使用与维护",
+      "question": "如果整间实验室已经被预约了，同一时间还能单独预约里面的某台设备吗？反过来只预约一台设备会影响别人约同实验室的其他设备吗？",
+      "answerable": true,
+      "expected_sources": [
+        "设备使用.md",
+        "设备使用与维护手册.pdf",
+        "实验室概览.md",
+        "系统使用指南.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-011",
+      "category": "设备使用与维护",
+      "question": "使用网络交换机、通风橱和电子显微镜时分别有哪些具体的操作注意事项？",
+      "answerable": true,
+      "expected_sources": [
+        "设备使用.md",
+        "设备使用与维护手册.pdf"
+      ]
+    },
+    {
+      "id": "kb-eval-012",
+      "category": "设备使用与维护",
+      "question": "实验室设备维护分为哪四个等级？发现设备故障后的报修处置流程包含哪些步骤？",
+      "answerable": true,
+      "expected_sources": [
+        "设备维护与故障报修.md",
+        "设备使用与维护手册.pdf"
+      ]
+    },
+    {
+      "id": "kb-eval-013",
+      "category": "设备使用与维护",
+      "question": "开发工作站、网络交换机、电子天平和通风橱的预防性维护保养周期分别是多久？",
+      "answerable": true,
+      "expected_sources": [
+        "设备维护与故障报修.md",
+        "设备使用与维护手册.pdf"
+      ]
+    },
+    {
+      "id": "kb-eval-014",
+      "category": "安全规范",
+      "question": "进化学实验室穿拖鞋凉鞋行不行？危险实验能一个人单独做吗？",
+      "answerable": true,
+      "expected_sources": [
+        "安全规范.md",
+        "实验室安全手册.docx",
+        "实验室准入与培训.md"
+      ]
+    },
+    {
+      "id": "kb-eval-015",
+      "category": "化学品与危废",
+      "question": "哪些化学品不能混放在一起？移液的时候能不能用嘴吸取液体？",
+      "answerable": true,
+      "expected_sources": [
+        "化学品与危废管理.md",
+        "实验室安全手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-016",
+      "category": "化学品与危废",
+      "question": "第一次使用某种化学品之前必须先看什么说明书？遇到小量化学品泄漏应该怎样用吸附材料收集处理？",
+      "answerable": true,
+      "expected_sources": [
+        "化学品与危废管理.md",
+        "应急处理与事故上报.md",
+        "实验室安全手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-017",
+      "category": "安全规范",
+      "question": "配制酸溶液应该先加水还是先加酸？打碎的玻璃器皿和加热易燃液体有哪些禁忌？",
+      "answerable": true,
+      "expected_sources": [
+        "化学实验室规范.md",
+        "设备使用与维护手册.pdf"
+      ]
+    },
+    {
+      "id": "kb-eval-018",
+      "category": "设备使用与维护",
+      "question": "在计算机实验室做完实验可以把重要数据只留在公共电脑本机吗？能不能自己接路由器到实验室网络？",
+      "answerable": true,
+      "expected_sources": [
+        "计算机实验室规范.md",
+        "设备使用与维护手册.pdf"
+      ]
+    },
+    {
+      "id": "kb-eval-019",
+      "category": "电气与消防安全",
+      "question": "手湿的时候可以去插拔电源插头吗？保险丝烧断后能临时用铜丝或导线代替吗？",
+      "answerable": true,
+      "expected_sources": [
+        "电气与消防安全.md",
+        "实验室安全手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-020",
+      "category": "电气与消防安全",
+      "question": "电器着火能不能用水直接灭？看到有人触电时救援第一步应该做什么？",
+      "answerable": true,
+      "expected_sources": [
+        "电气与消防安全.md",
+        "应急处理与事故上报.md",
+        "实验室安全手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-021",
+      "category": "应急处理与事故上报",
+      "question": "做实验不小心把化学品溅到眼睛或皮肤上要冲洗至少多少分钟？误食化学品能立刻盲目催吐吗？",
+      "answerable": true,
+      "expected_sources": [
+        "应急处理与事故上报.md",
+        "实验室安全手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-022",
+      "category": "应急处理与事故上报",
+      "question": "实验室发生安全事故后，书面事故报告须在多少小时内提交？汞泄漏能不能用吸尘器清理？",
+      "answerable": true,
+      "expected_sources": [
+        "应急处理与事故上报.md",
+        "实验室安全手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-023",
+      "category": "准入与培训",
+      "question": "未成年人和校外参观人员进入实验室有什么准入要求？系统目前保存安全培训证书和考试成绩吗？",
+      "answerable": true,
+      "expected_sources": [
+        "实验室准入与培训.md"
+      ]
+    },
+    {
+      "id": "kb-eval-024",
+      "category": "准入与培训",
+      "question": "学生账号能不能直接把整间实验室预约下来？为什么纯管理员账号不能自己提交预约？",
+      "answerable": true,
+      "expected_sources": [
+        "实验室准入与培训.md",
+        "常见问题FAQ.md",
+        "系统使用指南.md",
+        "预约系统用户操作手册.docx",
+        "审核与管理员操作规范.md",
+        "实验室预约与开放管理制度.pdf"
+      ]
+    },
+    {
+      "id": "kb-eval-025",
+      "category": "审核与管理",
+      "question": "管理员什么情况下可以强制取消别人的预约？如果预约已经开始了还能强制取消吗？",
+      "answerable": true,
+      "expected_sources": [
+        "审核与管理员操作规范.md",
+        "实验室预约与开放管理制度.pdf",
+        "系统使用指南.md",
+        "常见问题FAQ.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-026",
+      "category": "审核与管理",
+      "question": "用户管理里允许给账号分配哪几种角色组合？删除用户账号会连带清理哪些关联数据？",
+      "answerable": true,
+      "expected_sources": [
+        "审核与管理员操作规范.md",
+        "实验室预约与开放管理制度.pdf",
+        "数据与隐私规范.md"
+      ]
+    },
+    {
+      "id": "kb-eval-027",
+      "category": "数据与隐私",
+      "question": "预约系统会收集保存哪些类别的数据？用户的登录密码在数据库里是明文存储的吗？",
+      "answerable": true,
+      "expected_sources": [
+        "数据与隐私规范.md"
+      ]
+    },
+    {
+      "id": "kb-eval-028",
+      "category": "数据与隐私",
+      "question": "系统处理数据遵循哪些最小必要原则？发现账号被盗或数据泄露事件应当向谁报告并如何处理？",
+      "answerable": true,
+      "expected_sources": [
+        "数据与隐私规范.md"
+      ]
+    },
+    {
+      "id": "kb-eval-029",
+      "category": "违规与申诉",
+      "question": "实验室违规行为分为哪四个处理档次？转借预约名额或者冒用他人账号属于哪个档次、会怎么处罚？",
+      "answerable": true,
+      "expected_sources": [
+        "用户行为与违规处理.md"
+      ]
+    },
+    {
+      "id": "kb-eval-030",
+      "category": "违规与申诉",
+      "question": "对实验室违规处理结果不服，可以在几个工作日内提出书面申诉？受理部门会在几个工作日内复核答复？",
+      "answerable": true,
+      "expected_sources": [
+        "用户行为与违规处理.md"
+      ]
+    },
+    {
+      "id": "kb-eval-031",
+      "category": "系统使用与FAQ",
+      "question": "使用预约系统时遇到 401、403、409、413、422 这些错误提示码分别代表什么意思？",
+      "answerable": true,
+      "expected_sources": [
+        "系统使用指南.md",
+        "预约系统用户操作手册.docx"
+      ]
+    },
+    {
+      "id": "kb-eval-032",
+      "category": "系统使用与FAQ",
+      "question": "忘记登录密码能不能在网页上自助找回？为什么开发环境总是收不到系统发的提醒邮件？",
+      "answerable": true,
+      "expected_sources": [
+        "常见问题FAQ.md",
+        "系统使用指南.md",
+        "预约系统用户操作手册.docx",
+        "数据与隐私规范.md"
+      ]
+    },
+    {
+      "id": "kb-eval-033",
+      "category": "无答案",
+      "question": "学校第一食堂晚上几点关门？二楼有哪些夜宵窗口？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-034",
+      "category": "无答案",
+      "question": "本科生宿舍晚上门禁是几点？晚归需要向宿管阿姨登记吗？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-035",
+      "category": "无答案",
+      "question": "国家奖学金和校级一等奖学金的评定绩点门槛分别是多少？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-036",
+      "category": "无答案",
+      "question": "校园图书馆借书一次最多能借几本？图书超期滞纳金怎么收费？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-037",
+      "category": "无答案",
+      "question": "明天本地天气预报会下雨吗？最高气温大概多少度？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-038",
+      "category": "无答案",
+      "question": "校内体育馆羽毛球场和游泳馆的对外开放门票价格是多少？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-039",
+      "category": "无答案",
+      "question": "学校通勤班车从南门开往东校区的首班车和末班车时刻表是什么？",
+      "answerable": false,
+      "expected_sources": []
+    },
+    {
+      "id": "kb-eval-040",
+      "category": "无答案",
+      "question": "校园地下停车场的包月停车费怎么收费？月卡在哪里办理？",
+      "answerable": false,
+      "expected_sources": []
+    }
+  ]
+}

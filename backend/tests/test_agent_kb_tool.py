@@ -14,10 +14,25 @@ from app.models.kb_chunk import KbChunk
 from app.models.kb_document import KbDocument
 from app.models.process_audit import AgentToolCallingAudit
 from app.models.user import User, UserRoles
-from app.services import agent_tools
+from app.services import agent_tools, kb_retrieval_service
 from app.services.kb_index_service import VectorSearchHit
 
 PASSWORD_HASH = hash_password("123456")
+
+
+@pytest.fixture(autouse=True)
+def _stable_retrieval_settings(monkeypatch):
+    values = {
+        "kb_search_top_k": 5,
+        "kb_vector_top_k": 10,
+        "kb_bm25_top_k": 10,
+        "kb_rrf_k": 60,
+        "kb_max_chunks_per_document": 2,
+        "kb_vector_min_score": 0.35,
+        "kb_bm25_min_score": 0.0,
+    }
+    for key, value in values.items():
+        monkeypatch.setattr(kb_retrieval_service.settings, key, value)
 
 
 class _StubEmbedding:
