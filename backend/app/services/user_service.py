@@ -27,6 +27,7 @@ from app.core.permissions import RoleProfile, validate_roles
 from app.services.audit_service import add_success_audit, write_failed_audit
 from app.models.process_audit import ActionType
 from app.models.kb_document import KbDocument
+from app.models.ai import AiActionConfirmation, AiMessage, AiRun, AiThread
 
 logger = logging.getLogger(__name__)
 
@@ -342,6 +343,30 @@ def delete_user(request: Request, db: Session, user_id: int, current_user: User)
             .where(KbDocument.uploaded_by == user_id)
             .values(uploaded_by=None)
         )
+
+        # 删除目标角色ai数据
+        thread_ids = db.scalars(
+            select(AiThread.id).where(AiThread.user_id == user_id)
+        ).all()
+        db.execute(
+            delete(AiActionConfirmation).where(
+                or_(
+                    AiActionConfirmation.user_id == user_id,
+                    AiActionConfirmation.thread_id.in_(thread_ids),
+                )
+            )
+        )
+        if thread_ids:
+            db.execute(delete(AiMessage).where(AiMessage.thread_id.in_(thread_ids)))
+        db.execute(
+            delete(AiRun).where(
+                or_(
+                    AiRun.user_id == user_id,
+                    AiRun.thread_id.in_(thread_ids),
+                )
+            )
+        )
+        db.execute(delete(AiThread).where(AiThread.user_id == user_id))
 
         db.delete(user)
         db.flush()

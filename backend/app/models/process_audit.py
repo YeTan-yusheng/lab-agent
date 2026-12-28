@@ -1,6 +1,5 @@
 from enum import StrEnum
-
-from sqlalchemy import Index, String, Enum as SAEnum
+from sqlalchemy import CHAR, Index, Integer, String, Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -59,6 +58,8 @@ class AgentToolCallingAudit(Base):
     __table_args__ = (
         Index("idx_user_create_time", "user_id", "create_time"),
         Index("idx_tool_create_time", "tool_name", "create_time"),
+        Index("idx_agent_audit_thread_id", "thread_id"),
+        Index("idx_agent_audit_run_id", "run_id"),
         {"comment": "AI工具调用审计表"},
     )
 
@@ -77,3 +78,6 @@ class AgentToolCallingAudit(Base):
     request_id: Mapped[str] = mapped_column(
         String(64), comment="请求ID", nullable=False
     )
+    thread_id: Mapped[str | None] = mapped_column(CHAR(36), comment="线程ID")
+    run_id: Mapped[str | None] = mapped_column(CHAR(36), comment="运行ID")
+    latency_ms: Mapped[int | None] = mapped_column(Integer, comment="调用耗时ms")
