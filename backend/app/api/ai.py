@@ -1,13 +1,14 @@
 import json
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, get_db
-from app.dependencies.auth import get_current_user, require_capability
+from app.core.response import Response
+from app.dependencies.auth import require_capability
 from app.models.user import User
 from app.schemas.ai import ChatRequest
-from app.services import agent_service
+from app.services import agent_service, ai_thread_service
 from app.core.permissions import Capability
 
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
@@ -17,12 +18,51 @@ def _sse_line(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+@router.get("/threads")
+def get_ai_thread_list(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    result = ai_thread_service.get_thread_page_list(db, current_user, page, page_size)
+    return Response.success(data=result)
+
+
+@router.post("/threads")
+def create_ai_thread(
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    result = ai_thread_service.create_thread(db, current_user)
+    return Response.success(data=result)
+
+
+@router.get("/threads/{thread_id}")
+def get_ai_thread(
+    thread_id: str,
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    result = ai_thread_service.get_thread_detail(db, current_user, thread_id)
+    return Response.success(data=result)
+
+
+@router.delete("/threads/{thread_id}")
+def delete_ai_thread(
+    thread_id: str,
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    ai_thread_service.delete_thread(db, current_user, thread_id)
+    return Response.success(message="删除成功")
+
+
 @router.post("/chat/stream")
 def chat(
     request: Request,
     data: ChatRequest,
     current_user: User = Depends(require_capability(Capability.use_ai)),
-    db: Session = Depends(get_db),
 ):
     user_id = current_user.id
     request_id = request.state.request_id
