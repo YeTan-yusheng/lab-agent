@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import logging
 import json
 from dataclasses import dataclass
@@ -33,13 +34,22 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ToolContext:
-    db: Session
     user_id: int
     request_id: str
+    db: Session | None = None
     thread_id: str | None = None
     audit_session_factory: Callable = SessionLocal
     embedding_service: Any | None = None
     vector_store: Any | None = None
+    session_factory: Callable = SessionLocal
+
+    @contextmanager
+    def acquire_db(self):
+        if self.db is not None:
+            yield self.db
+        else:
+            with self.session_factory() as db:
+                yield db
 
 
 @dataclass(frozen=True)
@@ -104,20 +114,20 @@ def _check_tool_access(
     spec: ToolSpec,
     *,
     owner_user_id: int | None = None,
-) -> tuple[RoleProfile | None, str | None]:
+) -> tuple[User | None, RoleProfile | None, str | None]:
     """检查用户是否有权限使用指定的工具"""
     user, profile = _fresh_profile(db, user_id)
 
     if user is None:
-        return None, _permission_error("用户不存在或已被禁用")
+        return None, None, _permission_error("用户不存在或已被禁用")
     if profile is None:
-        return None, _permission_error("当前账号没有使用该工具权限")
+        return None, None, _permission_error("当前账号没有使用该工具权限")
     if spec.owner_only and owner_user_id != user_id:
-        return profile, _permission_error("只能操作本人的数据")
+        return user, profile, _permission_error("只能操作本人的数据")
     if not profile.has(spec.required_capability):
-        return profile, _permission_error("没有操作权限")
+        return user, profile, _permission_error("没有操作权限")
 
-    return profile, None
+    return user, profile, None
 
 
 def _write_tool_audit(
@@ -158,27 +168,28 @@ def _write_tool_audit(
 def _execute_tool(
     context: ToolContext,
     spec: ToolSpec,
-    handler: Callable[[], str],
+    handler: Callable[[Session, User], str],
     *,
     owner_user_id: int | None = None,
 ) -> str:
     """Agent审计执行工具"""
-    profile, denied = _check_tool_access(
-        context.db, context.user_id, spec, owner_user_id=owner_user_id
-    )
-
-    if denied:
-        _write_tool_audit(
-            context,
-            spec,
-            profile,
-            result="failed",
-            error_code="403",
-        )
-        return denied
-
+    profile: RoleProfile | None = None
     try:
-        result = handler()
+        with context.acquire_db() as tool_db:
+            user, profile, denied = _check_tool_access(
+                tool_db, context.user_id, spec, owner_user_id=owner_user_id
+            )
+            if denied:
+                _write_tool_audit(
+                    context,
+                    spec,
+                    profile,
+                    result="failed",
+                    error_code="403",
+                )
+                return denied
+
+            result = handler(tool_db, user)
     except BusinessException as e:
         _write_tool_audit(
             context,
@@ -281,37 +292,33 @@ def _format_kb_search_result(result: KbSearchResponse, request_id: str) -> str:
 
 def _build_all_tools(context: ToolContext):
     """构建所有工具的实现，返回一个列表，后续会根据用户角色权限过滤"""
-    db = context.db
-    current_user = db.execute(
-        select(User).where(User.id == context.user_id)
-    ).scalar_one_or_none()
 
     @tool
     def search_lab_docs(query: str):
         """查询知识库"""
-        return _execute_tool(
-            context,
-            TOOL_SPEC_BY_NAME["search_lab_docs"],
-            lambda: _format_kb_search_result(
+
+        def handler(tool_db: Session, user: User) -> str:
+            return _format_kb_search_result(
                 kb_retrieval_service.search_kb(
-                    db,
+                    tool_db,
                     query,
                     vector_store=context.vector_store,
                     embedding_service=context.embedding_service,
                     request_id=context.request_id,
                 ),
                 request_id=context.request_id,
-            ),
-        )
+            )
+
+        return _execute_tool(context, TOOL_SPEC_BY_NAME["search_lab_docs"], handler)
 
     @tool
     def list_open_labs(keywords: str = "") -> str:
         """查询开放实验室"""
 
-        def handler():
+        def handler(tool_db: Session, _) -> str:
             keywords_value = keywords.strip() or None
             page = lab_service.get_labs_page_list(
-                db, page=1, page_size=10, keywords=keywords_value, status=1
+                tool_db, page=1, page_size=10, keywords=keywords_value, status=1
             )
 
             rows = [
@@ -333,10 +340,10 @@ def _build_all_tools(context: ToolContext):
     def list_lab_equipments(lab_id: int, keywords: str = "") -> str:
         """查询实验室设备"""
 
-        def handler():
+        def handler(tool_db: Session, _) -> str:
             keywords_value = keywords.strip() or None
             page = equipment_service.get_equipment_page_list(
-                db, page=1, page_size=10, lab_id=lab_id, keywords=keywords_value
+                tool_db, page=1, page_size=10, lab_id=lab_id, keywords=keywords_value
             )
 
             rows = [
@@ -371,7 +378,9 @@ def _build_all_tools(context: ToolContext):
         return _execute_tool(
             context,
             spec,
-            lambda: _create_reservation(
+            lambda tool_db, user: _create_reservation(
+                tool_db=tool_db,
+                user=user,
                 lab_id=lab_id,
                 equipment_id=equipment_id,
                 date=date,
@@ -394,7 +403,9 @@ def _build_all_tools(context: ToolContext):
         return _execute_tool(
             context,
             spec,
-            lambda: _create_reservation(
+            lambda tool_db, user: _create_reservation(
+                tool_db=tool_db,
+                user=user,
                 lab_id=lab_id,
                 equipment_id=None,
                 date=date,
@@ -410,10 +421,12 @@ def _build_all_tools(context: ToolContext):
         return _execute_tool(
             context,
             TOOL_SPEC_BY_NAME["get_today"],
-            lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            lambda _, __: datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
 
     def _create_reservation(
+        tool_db: Session,
+        user: User,
         lab_id: int,
         equipment_id: int | None,
         date: str,
@@ -432,8 +445,8 @@ def _build_all_tools(context: ToolContext):
         )
 
         reservation_service.create_reservation(
-            db,
-            current_user,
+            tool_db,
+            user,
             payload,
             request_id=context.request_id,
         )
@@ -453,7 +466,7 @@ def _build_all_tools(context: ToolContext):
 
 
 def build_tools(
-    db: Session,
+    db: Session | None,
     current_user: User,
     profile: RoleProfile | None = None,
     *,
@@ -462,6 +475,7 @@ def build_tools(
     request_id: str | None = None,
     thread_id: str | None = None,
     audit_session_factory: Callable = SessionLocal,
+    session_factory: Callable = SessionLocal,
 ):
     """根据用户角色权限构建可用工具列表"""
     profile = profile or get_role_profile(current_user)
@@ -474,6 +488,7 @@ def build_tools(
         audit_session_factory=audit_session_factory,
         embedding_service=embedding_service,
         vector_store=vector_store,
+        session_factory=session_factory,
     )
     all_tools = _build_all_tools(context)
     visible_names = {spec.name for spec in visible_specs(profile)}

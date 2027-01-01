@@ -7,9 +7,9 @@ from app.core.database import SessionLocal, get_db
 from app.core.response import Response
 from app.dependencies.auth import require_capability
 from app.models.user import User
-from app.schemas.ai import ChatRequest
+from app.schemas.ai import ChatRequest, SendMessageRequest
 from app.services import agent_service, ai_thread_service
-from app.core.permissions import Capability
+from app.core.permissions import Capability, get_role_profile
 
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
 
@@ -86,6 +86,47 @@ def chat(
                 vector_store=kb_vector_store,
             ):
                 yield _sse_line(event)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/threads/{thread_id}/messages/stream")
+def chat_in_thread(
+    thread_id: str,
+    request: Request,
+    data: SendMessageRequest,
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+):
+    request_id = request.state.request_id
+    kb_embedding_service = getattr(request.app.state, "kb_embedding_service", None)
+    kb_vector_store = getattr(request.app.state, "kb_vector_store", None)
+    profile = get_role_profile(current_user)
+
+    with SessionLocal() as db:
+        prepared = ai_thread_service.prepare_thread_run(
+            request_id, db, current_user, thread_id, data.content
+        )
+
+    async def event_generator():
+        async for event in agent_service.stream_thread_agent(
+            current_user,
+            prepared,
+            profile=profile,
+            session_factory=SessionLocal,
+            thread_id=thread_id,
+            request_id=request_id,
+            embedding_service=kb_embedding_service,
+            vector_store=kb_vector_store,
+        ):
+            yield _sse_line(event)
 
     return StreamingResponse(
         event_generator(),

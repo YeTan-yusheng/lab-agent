@@ -1,18 +1,24 @@
+import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api import ai as ai_api_module
 from app.api import app as api_router
 from app.core.database import get_db
 from app.core.exceptions import BusinessException, register_exception_handlers
 from app.core.middleware import RequestContextMiddleware
 from app.core.password import hash_password
+from app.core.permissions import validate_roles
 from app.models.ai import (
     AiActionConfirmation,
     AiMessage,
@@ -20,7 +26,9 @@ from app.models.ai import (
     AiThread,
 )
 from app.models.base import Base
+from app.models.process_audit import AgentToolCallingAudit
 from app.models.user import User, UserRoles
+from app.services import agent_service, agent_tools
 from app.services.ai_thread_service import (
     finalize_thread_run,
     prepare_thread_run,
@@ -28,7 +36,7 @@ from app.services.ai_thread_service import (
 
 
 @pytest.fixture()
-def db():
+def session_factory():
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -40,16 +48,25 @@ def db():
         dbapi_connection.execute("PRAGMA foreign_keys=ON")
 
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
+    factory = sessionmaker(bind=engine, autoflush=False)
     try:
-        yield session
+        yield factory
     finally:
-        session.close()
         engine.dispose()
 
 
 @pytest.fixture()
-def client(db):
+def db(session_factory):
+    session = session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def client(db, session_factory, monkeypatch):
+    monkeypatch.setattr(ai_api_module, "SessionLocal", session_factory)
     app = FastAPI()
     app.include_router(api_router)
     app.add_middleware(RequestContextMiddleware)
@@ -568,3 +585,381 @@ def test_finalize_thread_run_failed_records_error_code(db):
     assert run.finished_at is not None
     assert message.content == "部分输出"
     assert message.status == "failed"
+
+
+class _FakeAgent:
+    def __init__(self, events=None, *, exc: BaseException | None = None):
+        self.events = list(events or [])
+        self.exc = exc
+        self.inputs = None
+
+    async def astream_events(self, inputs, *, version, config):
+        self.inputs = inputs
+        for event in self.events:
+            yield event
+        if self.exc is not None:
+            raise self.exc
+
+
+def _chunk_event(text: str):
+    return {
+        "event": "on_chat_model_stream",
+        "metadata": {"langgraph_node": "agent"},
+        "data": {"chunk": SimpleNamespace(content=text)},
+    }
+
+
+def _model_end_event(
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+    model_name: str = "test-model",
+    legacy_usage: bool = False,
+):
+    if legacy_usage:
+        output = SimpleNamespace(
+            usage_metadata=None,
+            response_metadata={
+                "model_name": model_name,
+                "token_usage": {
+                    "prompt_tokens": input_tokens,
+                    "completion_tokens": output_tokens,
+                    "total_tokens": total_tokens,
+                },
+            },
+        )
+    else:
+        output = SimpleNamespace(
+            usage_metadata={
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+            },
+            response_metadata={"model_name": model_name},
+        )
+    return {
+        "event": "on_chat_model_end",
+        "metadata": {"langgraph_node": "agent"},
+        "data": {"output": output},
+    }
+
+
+def _tool_start_event(name: str):
+    return {"event": "on_tool_start", "name": name, "metadata": {}}
+
+
+def _tool_end_event(name: str, output: str):
+    return {
+        "event": "on_tool_end",
+        "name": name,
+        "data": {"output": output},
+        "metadata": {},
+    }
+
+
+def _collect_stream(user, prepared, db, profile=None):
+    async def collect():
+        return [
+            event
+            async for event in agent_service.stream_thread_agent(
+                user,
+                prepared,
+                db=db,
+                profile=profile or validate_roles(["student"]),
+                request_id="req-stream",
+                thread_id=prepared.thread_id,
+            )
+        ]
+
+    return asyncio.run(collect())
+
+
+def test_stream_thread_agent_persists_multi_turn_history(db, monkeypatch):
+    user = _user(db, "stream_history_user")
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.commit()
+    first_prepared = prepare_thread_run(
+        "req-turn-1", db, user, thread.id, "第一问"
+    )
+    agents = [
+        _FakeAgent(
+            [
+                _chunk_event("第一答"),
+                _model_end_event(
+                    input_tokens=10, output_tokens=5, total_tokens=15
+                ),
+            ]
+        ),
+        _FakeAgent(
+            [
+                _chunk_event("第二答"),
+                _model_end_event(
+                    input_tokens=20, output_tokens=6, total_tokens=26
+                ),
+            ]
+        ),
+    ]
+    captured_agents = []
+
+    def fake_build_agent(*args, **kwargs):
+        agent = agents.pop(0)
+        captured_agents.append(agent)
+        return agent
+
+    monkeypatch.setattr(agent_service, "build_agent", fake_build_agent)
+
+    first_events = _collect_stream(user, first_prepared, db)
+    assert {"type": "token", "content": "第一答"} in first_events
+    assert {"type": "done"} in first_events
+    db.expire_all()
+    first_run = db.get(AiRun, first_prepared.run_id)
+    first_message = db.get(AiMessage, first_prepared.assistant_message_id)
+    assert first_run.status == "completed"
+    assert first_run.error_code is None
+    assert first_message.content == "第一答"
+    assert first_message.status == "completed"
+
+    second_prepared = prepare_thread_run(
+        "req-turn-2", db, user, thread.id, "第二问"
+    )
+    assert [
+        (message.role, message.content) for message in second_prepared.history
+    ] == [
+        ("user", "第一问"),
+        ("assistant", "第一答"),
+        ("user", "第二问"),
+    ]
+
+    second_events = _collect_stream(user, second_prepared, db)
+    assert {"type": "token", "content": "第二答"} in second_events
+    assert {"type": "done"} in second_events
+    second_inputs = captured_agents[1].inputs["messages"]
+    assert isinstance(second_inputs[0], SystemMessage)
+    assert isinstance(second_inputs[1], HumanMessage)
+    assert second_inputs[1].content == "第一问"
+    assert isinstance(second_inputs[2], AIMessage)
+    assert second_inputs[2].content == "第一答"
+    assert isinstance(second_inputs[3], HumanMessage)
+    assert second_inputs[3].content == "第二问"
+
+
+def test_stream_thread_agent_accumulates_multi_step_tokens_and_tools(
+    db, monkeypatch
+):
+    user = _user(db, "stream_token_user")
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.commit()
+    prepared = prepare_thread_run("req-token", db, user, thread.id, "查开放时间")
+    fake_agent = _FakeAgent(
+        [
+            _chunk_event("先查"),
+            _model_end_event(
+                input_tokens=100,
+                output_tokens=10,
+                total_tokens=110,
+                model_name="model-1",
+            ),
+            _tool_start_event("get_today"),
+            _tool_end_event("get_today", "2026-12-31 16:00:00"),
+            _chunk_event("答案"),
+            _model_end_event(
+                input_tokens=200,
+                output_tokens=20,
+                total_tokens=220,
+                model_name="model-2",
+                legacy_usage=True,
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        agent_service, "build_agent", lambda *args, **kwargs: fake_agent
+    )
+
+    events = _collect_stream(user, prepared, db)
+
+    token_events = [e for e in events if e.get("type") == "token"]
+    assert [e["content"] for e in token_events] == ["先查", "答案"]
+    assert any(
+        e.get("type") == "tool_start" and e.get("name") == "get_today"
+        for e in events
+    )
+    assert any(
+        e.get("type") == "tool_end" and e.get("name") == "get_today"
+        for e in events
+    )
+    assert {"type": "done"} in events
+
+    db.expire_all()
+    run = db.get(AiRun, prepared.run_id)
+    message = db.get(AiMessage, prepared.assistant_message_id)
+    assert run.status == "completed"
+    assert run.prompt_tokens == 300
+    assert run.completion_tokens == 30
+    assert run.total_tokens == 330
+    assert run.tool_call_count == 1
+    assert run.model == "model-2"
+    assert run.error_code is None
+    assert run.finished_at is not None
+    assert message.content == "先查答案"
+    assert message.status == "completed"
+
+
+def test_stream_thread_agent_failure_marks_failed_and_keeps_partial_content(
+    db, monkeypatch
+):
+    user = _user(db, "stream_failed_user")
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.commit()
+    prepared = prepare_thread_run("req-failed", db, user, thread.id, "问题")
+    fake_agent = _FakeAgent(
+        [_chunk_event("部分输出")],
+        exc=RuntimeError("upstream failed"),
+    )
+    monkeypatch.setattr(
+        agent_service, "build_agent", lambda *args, **kwargs: fake_agent
+    )
+
+    events = _collect_stream(user, prepared, db)
+
+    assert any(event.get("type") == "error" for event in events)
+    db.expire_all()
+    run = db.get(AiRun, prepared.run_id)
+    message = db.get(AiMessage, prepared.assistant_message_id)
+    assert run.status == "failed"
+    assert run.error_code is not None
+    assert run.finished_at is not None
+    assert message.content == "部分输出"
+    assert message.status == "failed"
+
+
+def test_stream_thread_agent_cancel_marks_aborted_and_keeps_partial_content(
+    db, monkeypatch
+):
+    user = _user(db, "stream_cancel_user")
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.commit()
+    prepared = prepare_thread_run("req-cancel", db, user, thread.id, "问题")
+    fake_agent = _FakeAgent(
+        [_chunk_event("已输出内容")],
+        exc=asyncio.CancelledError(),
+    )
+    monkeypatch.setattr(
+        agent_service, "build_agent", lambda *args, **kwargs: fake_agent
+    )
+
+    events = []
+
+    async def collect():
+        async for event in agent_service.stream_thread_agent(
+            user,
+            prepared,
+            db=db,
+            profile=validate_roles(["student"]),
+            request_id="req-stream",
+            thread_id=prepared.thread_id,
+        ):
+            events.append(event)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(collect())
+
+    assert any(
+        event.get("type") == "token" and event.get("content") == "已输出内容"
+        for event in events
+    )
+    assert {"type": "done"} not in events
+    db.expire_all()
+    run = db.get(AiRun, prepared.run_id)
+    message = db.get(AiMessage, prepared.assistant_message_id)
+    assert run.status == "aborted"
+    assert run.error_code == "AI_RUN_ABORTED"
+    assert run.finished_at is not None
+    assert message.content == "已输出内容"
+    assert message.status == "aborted"
+
+
+def test_stream_thread_route_preconditions_404_and_409(db, client):
+    owner = _user(db, "stream_route_owner")
+    other = _user(db, "stream_route_other")
+    owner_headers = _login(client, owner.username)
+    other_headers = _login(client, other.username)
+    thread = AiThread(user_id=owner.id, title="新对话")
+    db.add(thread)
+    db.commit()
+    payload = {"content": "你好"}
+
+    cross_user = client.post(
+        f"/api/ai/threads/{thread.id}/messages/stream",
+        json=payload,
+        headers=other_headers,
+    )
+    assert cross_user.status_code == 404
+    assert cross_user.json()["error_code"] == "AI_THREAD_NOT_FOUND"
+
+    missing = client.post(
+        f"/api/ai/threads/{uuid.uuid4()}/messages/stream",
+        json=payload,
+        headers=owner_headers,
+    )
+    assert missing.status_code == 404
+    assert missing.json()["error_code"] == "AI_THREAD_NOT_FOUND"
+
+    _run(db, thread, owner, request_id="req-busy-route", status="running")
+    db.commit()
+
+    busy = client.post(
+        f"/api/ai/threads/{thread.id}/messages/stream",
+        json=payload,
+        headers=owner_headers,
+    )
+    assert busy.status_code == 409
+    assert busy.json()["error_code"] == "AI_THREAD_BUSY"
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(AiMessage)
+            .where(AiMessage.thread_id == thread.id)
+        )
+        == 0
+    )
+
+
+def test_tools_short_session_with_db_none_and_session_factory(
+    db, session_factory
+):
+    user = _user(db, "tool_short_session_user")
+    profile = validate_roles(["student"])
+    tools = agent_tools.build_tools(
+        None,
+        user,
+        profile,
+        session_factory=session_factory,
+        audit_session_factory=session_factory,
+        request_id="req-short-session",
+    )
+    tool_by_name = {tool.name: tool for tool in tools}
+
+    today_result = tool_by_name["get_today"].invoke({})
+    assert isinstance(today_result, str)
+    assert today_result
+
+    labs_result = tool_by_name["list_open_labs"].invoke({"keywords": ""})
+    labs_payload = json.loads(labs_result)
+    assert labs_payload["total"] == 0
+    assert labs_payload["labs"] == []
+
+    with session_factory() as check_db:
+        audits = check_db.scalars(
+            select(AgentToolCallingAudit).order_by(AgentToolCallingAudit.id)
+        ).all()
+    assert {audit.tool_name for audit in audits} == {
+        "get_today",
+        "list_open_labs",
+    }
+    assert all(audit.result == "success" for audit in audits)
+    assert {audit.request_id for audit in audits} == {"req-short-session"}

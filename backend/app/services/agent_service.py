@@ -1,3 +1,6 @@
+import asyncio
+import time
+from contextlib import nullcontext
 import logging
 from langchain_openai import ChatOpenAI
 from langgraph.graph import MessagesState, StateGraph, START
@@ -5,12 +8,21 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
 from typing import Any
 from collections.abc import AsyncIterator
+from sqlalchemy.orm import Session
 
-from app.schemas.ai import ChatRequest
+
 from app.config import settings
 from app.services import agent_tools
 from app.core.exceptions import BusinessException
 from app.core.permissions import Capability, RoleProfile, get_role_profile
+from app.core.database import SessionLocal
+from app.models.user import User
+from app.models.ai import AiRunStatus
+from app.services.ai_thread_service import (
+    HistoryMessage,
+    PreparedThreadRun,
+    finalize_thread_run,
+)
 
 SYSTEM_PROMPT = """你是智能实验室预约系统的 Agent，请使用中文简洁回答。
 
@@ -108,6 +120,7 @@ def build_agent(
     vector_store: Any | None = None,
     request_id: str | None = None,
     thread_id: str | None = None,
+    session_factory=SessionLocal,
 ):
     profile = profile or get_role_profile(current_user)
     tools = agent_tools.build_tools(
@@ -118,6 +131,8 @@ def build_agent(
         thread_id=thread_id,
         embedding_service=embedding_service,
         vector_store=vector_store,
+        audit_session_factory=session_factory,
+        session_factory=session_factory,
     )
     llm = ChatOpenAI(
         api_key=settings.llm_api_key,
@@ -125,6 +140,8 @@ def build_agent(
         model_name=settings.llm_model,
         temperature=0,
         streaming=True,
+        stream_usage=True,
+        timeout=settings.llm_timeout_seconds,
     ).bind_tools(tools)
 
     async def agent_node(state: MessagesState):
@@ -168,10 +185,10 @@ def _tool_output_preview(output: Any, limit: int = 200) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _build_history(data: ChatRequest) -> list:
+def _build_history(data: list[HistoryMessage]) -> list:
     """构建历史消息"""
     history = []
-    for message in data.messages:
+    for message in data:
         if message.role == "user" and message.content.strip():
             history.append(HumanMessage(content=message.content.strip()))
         elif message.role == "assistant" and message.content.strip():
@@ -193,7 +210,7 @@ async def stream_agent(
 ) -> AsyncIterator[dict]:
     """流式大模型对话"""
     try:
-        history = _build_history(data)
+        history = _build_history(data.messages)
         profile = get_role_profile(current_user)
         agent = build_agent(
             db,
@@ -245,3 +262,139 @@ async def stream_agent(
     except Exception as e:
         logger.error(f"大模型调用失败: {e}")
         yield {"type": "error", "message": "大模型调用失败，请稍后重试"}
+
+
+async def stream_thread_agent(
+    current_user: User,
+    prepared: PreparedThreadRun,
+    db: Session | None = None,
+    profile: RoleProfile | None = None,
+    session_factory=SessionLocal,
+    *,
+    embedding_service: Any | None = None,
+    vector_store: Any | None = None,
+    request_id: str | None = None,
+    thread_id: str | None = None,
+):
+    start_time = time.perf_counter()
+    error_code: str | None = None
+    try:
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        tool_call_count = 0
+        model_name = settings.llm_model
+        assistant_content = []
+        status = AiRunStatus.running
+
+        history = _build_history(prepared.history)
+        profile = profile or get_role_profile(current_user)
+
+        agent = build_agent(
+            db,
+            current_user,
+            request_id=request_id,
+            thread_id=thread_id,
+            profile=profile,
+            embedding_service=embedding_service,
+            vector_store=vector_store,
+            session_factory=session_factory,
+        )
+        system_prompt = build_system_prompt(profile)
+        inputs = {"messages": [SystemMessage(content=system_prompt), *history]}
+
+        yield {"type": "status", "message": "正在思考..."}
+
+        async for event in agent.astream_events(
+            inputs,
+            version="v2",
+            config={"recursion_limit": 10},
+        ):
+            kind = event.get("event")
+            if kind == "on_tool_start":
+                name = event.get("name") or ""
+                yield {
+                    "type": "tool_start",
+                    "name": name,
+                    "label": TOOL_LABELS.get(name, name),
+                }
+                tool_call_count += 1
+            elif kind == "on_tool_end":
+                name = event.get("name") or ""
+                yield {
+                    "type": "tool_end",
+                    "name": name,
+                    "label": TOOL_LABELS.get(name, name),
+                    "preview": _tool_output_preview(
+                        (event.get("data") or {}).get("output")
+                    ),
+                }
+            elif kind == "on_chat_model_stream":
+                metadata = event.get("metadata") or {}
+                if metadata.get("langgraph_node") not in ("agent", None):
+                    continue
+
+                text = _chunk_text((event.get("data") or {}).get("chunk"))
+                if text:
+                    yield {"type": "token", "content": text}
+                    assistant_content.append(text)
+            elif kind == "on_chat_model_end":
+                metadata = event.get("metadata") or {}
+                if metadata.get("langgraph_node") not in ("agent", None):
+                    continue
+
+                output = (event.get("data") or {}).get("output")
+                usage = getattr(output, "usage_metadata", None) or {}
+                response_metadata = getattr(output, "response_metadata", None) or {}
+
+                if usage:
+                    step_in = usage.get("input_tokens", 0) or 0
+                    step_out = usage.get("output_tokens", 0) or 0
+                    step_total = usage.get("total_tokens", 0) or step_in + step_out
+                    prompt_tokens += step_in
+                    completion_tokens += step_out
+                    total_tokens += step_total
+                else:
+                    token_usage = response_metadata.get("token_usage") or {}
+                    step_in = token_usage.get("prompt_tokens", 0) or 0
+                    step_out = token_usage.get("completion_tokens", 0) or 0
+                    step_total = (
+                        token_usage.get("total_tokens", 0) or step_in + step_out
+                    )
+                    prompt_tokens += step_in
+                    completion_tokens += step_out
+                    total_tokens += step_total
+                model_name = response_metadata.get("model_name") or model_name
+
+        yield {"type": "done"}
+        status = AiRunStatus.completed
+    except asyncio.CancelledError:
+        status = AiRunStatus.aborted
+        error_code = "AI_RUN_ABORTED"
+        raise
+    except BusinessException as exc:
+        yield {"type": "error", "message": exc.message}
+        status = AiRunStatus.failed
+        error_code = (exc.error_code or str(exc.code))[:50]
+    except Exception as e:
+        logger.error(f"大模型调用失败: {e}")
+        yield {"type": "error", "message": "大模型调用失败，请稍后重试"}
+        status = AiRunStatus.failed
+        error_code = "AI_UPSTREAM_ERROR"
+    finally:
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
+        with nullcontext(db) if db is not None else session_factory() as finalize_db:
+            finalize_thread_run(
+                finalize_db,
+                prepared.run_id,
+                prepared.assistant_message_id,
+                "".join(assistant_content),
+                status=status.value,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                tool_call_count=tool_call_count,
+                model=model_name,
+                error_code=error_code,
+                latency_ms=latency_ms,
+            )
