@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 
 import pytest
 from sqlalchemy import create_engine, delete, select
@@ -6,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.password import hash_password
+from app.models.ai import AiRun, AiThread
 from app.models.base import Base
 from app.models.process_audit import AgentToolCallingAudit
 from app.models.user import User, UserRoles
@@ -67,6 +69,23 @@ def _tool_audits(db):
 def _json_payload(result):
     assert isinstance(result, str), f"工具应返回 JSON 字符串，实际是 {result!r}"
     return json.loads(result)
+
+
+def _thread_and_run(db, user, request_id="req-agent-404"):
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.flush()
+    run = AiRun(
+        thread_id=thread.id,
+        user_id=user.id,
+        request_id=request_id,
+        trigger_type="chat",
+        status="running",
+        started_at=datetime.now(),
+    )
+    db.add(run)
+    db.commit()
+    return thread, run
 
 
 def test_get_today_writes_success_tool_audit(db, session_factory, users):
@@ -142,10 +161,13 @@ def test_permission_failure_writes_failed_tool_audit(db, session_factory, users)
 
 def test_business_failure_writes_failed_tool_audit(db, session_factory, users):
     user = users["teacher"]
+    thread, run = _thread_and_run(db, user, request_id="req-agent-404")
     tools = agent_tools.build_tools(
         db,
         user,
         request_id="req-agent-404",
+        thread_id=thread.id,
+        run_id=run.id,
         audit_session_factory=session_factory,
     )
     lab_tool = next(
@@ -179,6 +201,8 @@ def test_business_failure_writes_failed_tool_audit(db, session_factory, users):
     assert audit.capability == "book_lab"
     assert audit.error_code == "404"
     assert audit.request_id == "req-agent-404"
+    assert audit.thread_id == thread.id
+    assert audit.run_id == run.id
 
 
 def test_write_failed_tool_calling_audit_persists(session_factory):

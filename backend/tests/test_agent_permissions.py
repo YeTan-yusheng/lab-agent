@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 
 import pytest
 from sqlalchemy import create_engine, delete, func, select
@@ -6,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.password import hash_password
+from app.models.ai import AiActionConfirmation, AiRun, AiThread
 from app.models.base import Base
 from app.models.equipment import Equipment
 from app.models.lab import Lab
@@ -98,6 +100,23 @@ def _names(tools):
 def _payload(result):
     assert isinstance(result, str), f"tool 返回值应为 JSON 字符串，实际是 {result!r}"
     return json.loads(result)
+
+
+def _thread_and_run(db, user, request_id="req-agent-write"):
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.flush()
+    run = AiRun(
+        thread_id=thread.id,
+        user_id=user.id,
+        request_id=request_id,
+        trigger_type="chat",
+        status="running",
+        started_at=datetime.now(),
+    )
+    db.add(run)
+    db.commit()
+    return thread, run
 
 
 def test_student_tool_list_has_no_lab_booking(db, users):
@@ -233,8 +252,14 @@ def test_create_equipment_reservation_returns_structured_success(
 ):
     user = users["student"]
     lab, equipment = lab_equipment
+    thread, run = _thread_and_run(db, user, request_id="req-agent-equip")
     tools = agent_tools.build_tools(
-        db, user, audit_session_factory=session_factory
+        db,
+        user,
+        request_id="req-agent-equip",
+        thread_id=thread.id,
+        run_id=run.id,
+        audit_session_factory=session_factory,
     )
     tool = next(
         item for item in tools if item.name == "create_equipment_reservation"
@@ -252,14 +277,34 @@ def test_create_equipment_reservation_returns_structured_success(
 
     payload = _payload(result)
     assert payload["ok"] is True
+    assert payload["status"] == "confirmation_required"
+    assert payload["confirmation"]["status"] == "pending"
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Reservation)) == 0
+    confirmations = db.scalars(select(AiActionConfirmation)).all()
+    assert len(confirmations) == 1
+    confirmation = confirmations[0]
+    assert confirmation.id == payload["confirmation"]["id"]
+    assert confirmation.status == "pending"
+    assert confirmation.thread_id == thread.id
+    assert confirmation.run_id == run.id
+    assert confirmation.tool_name == "create_equipment_reservation"
+    assert confirmation.required_capability == "book_equipment"
+    assert json.loads(confirmation.payload_json)["equipment_id"] == equipment.id
 
 
 def test_create_lab_reservation_returns_structured_business_error(
     db, session_factory, users, lab_equipment
 ):
     user = users["teacher"]
+    thread, run = _thread_and_run(db, user, request_id="req-agent-404")
     tools = agent_tools.build_tools(
-        db, user, audit_session_factory=session_factory
+        db,
+        user,
+        request_id="req-agent-404",
+        thread_id=thread.id,
+        run_id=run.id,
+        audit_session_factory=session_factory,
     )
     tool = next(item for item in tools if item.name == "create_lab_reservation")
 

@@ -121,7 +121,6 @@ def chat_in_thread(
             prepared,
             profile=profile,
             session_factory=SessionLocal,
-            thread_id=thread_id,
             request_id=request_id,
             embedding_service=kb_embedding_service,
             vector_store=kb_vector_store,

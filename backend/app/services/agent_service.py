@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from contextlib import nullcontext
 import logging
@@ -120,6 +121,7 @@ def build_agent(
     vector_store: Any | None = None,
     request_id: str | None = None,
     thread_id: str | None = None,
+    run_id: str | None = None,
     session_factory=SessionLocal,
 ):
     profile = profile or get_role_profile(current_user)
@@ -129,6 +131,7 @@ def build_agent(
         profile,
         request_id=request_id,
         thread_id=thread_id,
+        run_id=run_id,
         embedding_service=embedding_service,
         vector_store=vector_store,
         audit_session_factory=session_factory,
@@ -196,6 +199,35 @@ def _build_history(data: list[HistoryMessage]) -> list:
     if not history:
         raise BusinessException(message="请输入您要对话的内容")
     return history
+
+
+def _tool_output_content(output: Any) -> Any:
+    """取出工具输出正文，兼容 ToolMessage 与多段 content"""
+    if isinstance(output, ToolMessage):
+        output = output.content
+    if isinstance(output, list):
+        parts = []
+        for part in output:
+            if isinstance(part, dict):
+                parts.append(part.get("text", ""))
+            elif isinstance(part, str):
+                parts.append(part)
+        return "".join(parts)
+    return output
+
+
+def _parse_tool_json(output: Any) -> dict | None:
+    """尽量把工具输出解析为 JSON 对象；解析不了返回 None，不抛异常"""
+    content = _tool_output_content(output)
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 async def stream_agent(
@@ -274,10 +306,10 @@ async def stream_thread_agent(
     embedding_service: Any | None = None,
     vector_store: Any | None = None,
     request_id: str | None = None,
-    thread_id: str | None = None,
 ):
     start_time = time.perf_counter()
     error_code: str | None = None
+    pending_confirmation_id: str | None = None
     try:
         prompt_tokens = 0
         completion_tokens = 0
@@ -294,7 +326,8 @@ async def stream_thread_agent(
             db,
             current_user,
             request_id=request_id,
-            thread_id=thread_id,
+            thread_id=prepared.thread_id,
+            run_id=prepared.run_id,
             profile=profile,
             embedding_service=embedding_service,
             vector_store=vector_store,
@@ -321,6 +354,23 @@ async def stream_thread_agent(
                 tool_call_count += 1
             elif kind == "on_tool_end":
                 name = event.get("name") or ""
+
+                output = (event.get("data") or {}).get("output")
+                parsed = _parse_tool_json(output)
+                if parsed is not None:
+                    tool_status = parsed.get("status", "")
+                    confirmation = parsed.get("confirmation")
+                    if tool_status == "confirmation_required" and isinstance(
+                        confirmation, dict
+                    ):
+                        confirmation_id = confirmation.get("id")
+                        if confirmation_id:
+                            pending_confirmation_id = confirmation_id
+                            yield {
+                                "type": "confirmation_required",
+                                "confirmation": confirmation,
+                            }
+
                 yield {
                     "type": "tool_end",
                     "name": name,
@@ -367,7 +417,10 @@ async def stream_thread_agent(
                 model_name = response_metadata.get("model_name") or model_name
 
         yield {"type": "done"}
-        status = AiRunStatus.completed
+        if pending_confirmation_id:
+            status = AiRunStatus.waiting_confirmation
+        else:
+            status = AiRunStatus.completed
     except asyncio.CancelledError:
         status = AiRunStatus.aborted
         error_code = "AI_RUN_ABORTED"
@@ -397,4 +450,5 @@ async def stream_thread_agent(
                 model=model_name,
                 error_code=error_code,
                 latency_ms=latency_ms,
+                confirmation_id=pending_confirmation_id,
             )

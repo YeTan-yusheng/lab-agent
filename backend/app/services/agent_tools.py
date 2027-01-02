@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from datetime import datetime
 
 from app.models.user import User, UserRoles
-from app.services import lab_service, equipment_service, reservation_service
+from app.services import lab_service, equipment_service
 from app.schemas.reservation import ReservationCreateRequest
 from app.core.exceptions import BusinessException
 from app.core.permissions import (
@@ -28,6 +28,8 @@ from app.services.audit_service import (
 )
 from app.schemas.kb import KbSearchResponse
 from app.services import kb_retrieval_service
+from app.models.ai import AiActionConfirmation, AiActionConfirmationStatus
+from app.services import ai_confirmation_service
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ class ToolContext:
     request_id: str
     db: Session | None = None
     thread_id: str | None = None
+    run_id: str | None = None
     audit_session_factory: Callable = SessionLocal
     embedding_service: Any | None = None
     vector_store: Any | None = None
@@ -149,6 +152,8 @@ def _write_tool_audit(
         "roles": roles,
         "capability": spec.required_capability.value,
         "tool_name": spec.name,
+        "thread_id": context.thread_id,
+        "run_id": context.run_id,
         "request_id": context.request_id,
         "result": result,
         "error_code": error_code,
@@ -188,7 +193,11 @@ def _execute_tool(
                     error_code="403",
                 )
                 return denied
-
+            if spec.requires_confirmation:
+                if not context.thread_id or not context.run_id:
+                    raise BusinessException(
+                        code=400, message="thread_id或run_id不能为空"
+                    )
             result = handler(tool_db, user)
     except BusinessException as e:
         _write_tool_audit(
@@ -380,6 +389,7 @@ def _build_all_tools(context: ToolContext):
             spec,
             lambda tool_db, user: _create_reservation(
                 tool_db=tool_db,
+                spec=spec,
                 user=user,
                 lab_id=lab_id,
                 equipment_id=equipment_id,
@@ -405,6 +415,7 @@ def _build_all_tools(context: ToolContext):
             spec,
             lambda tool_db, user: _create_reservation(
                 tool_db=tool_db,
+                spec=spec,
                 user=user,
                 lab_id=lab_id,
                 equipment_id=None,
@@ -426,6 +437,7 @@ def _build_all_tools(context: ToolContext):
 
     def _create_reservation(
         tool_db: Session,
+        spec: ToolSpec,
         user: User,
         lab_id: int,
         equipment_id: int | None,
@@ -443,15 +455,36 @@ def _build_all_tools(context: ToolContext):
             end_time=end_time,
             remark=remark,
         )
-
-        reservation_service.create_reservation(
-            tool_db,
-            user,
-            payload,
+        existing_pending = tool_db.execute(
+            select(AiActionConfirmation).where(
+                AiActionConfirmation.run_id == context.run_id,
+                AiActionConfirmation.status == AiActionConfirmationStatus.pending.value,
+            )
+        ).scalar_one_or_none()
+        if existing_pending:
+            raise BusinessException(
+                code=400,
+                message="当前运行中已有待确认的预约请求，请先确认或取消之前的请求",
+                error_code="PENDING_CONFIRMATION_EXISTING",
+            )
+        confirmation = ai_confirmation_service.create_reservation_confirmation(
+            db=tool_db,
+            thread_id=context.thread_id,
+            run_id=context.run_id,
+            user_id=user.id,
             request_id=context.request_id,
+            tool_name=spec.name,
+            required_capability=spec.required_capability.value,
+            payload=payload,
+            commit=True,
         )
         return json.dumps(
-            {"ok": True, "message": "预约提交成功，等待管理员审核"},
+            {
+                "ok": True,
+                "status": "confirmation_required",
+                "message": "不要声称预约已提交，请引导用户在卡片上确认或取消预约",
+                "confirmation": confirmation.model_dump(mode="json"),
+            },
             ensure_ascii=False,
         )
 
@@ -474,6 +507,7 @@ def build_tools(
     vector_store: Any | None = None,
     request_id: str | None = None,
     thread_id: str | None = None,
+    run_id: str | None = None,
     audit_session_factory: Callable = SessionLocal,
     session_factory: Callable = SessionLocal,
 ):
@@ -485,6 +519,7 @@ def build_tools(
         user_id=current_user.id,
         request_id=request_id or uuid.uuid4().hex,
         thread_id=thread_id,
+        run_id=run_id,
         audit_session_factory=audit_session_factory,
         embedding_service=embedding_service,
         vector_store=vector_store,

@@ -668,7 +668,6 @@ def _collect_stream(user, prepared, db, profile=None):
                 db=db,
                 profile=profile or validate_roles(["student"]),
                 request_id="req-stream",
-                thread_id=prepared.thread_id,
             )
         ]
 
@@ -762,8 +761,10 @@ def test_stream_thread_agent_accumulates_multi_step_tokens_and_tools(
                 total_tokens=110,
                 model_name="model-1",
             ),
-            _tool_start_event("get_today"),
-            _tool_end_event("get_today", "2026-12-31 16:00:00"),
+            _tool_start_event("list_open_labs"),
+            _tool_end_event(
+                "list_open_labs", json.dumps({"total": 0, "labs": []})
+            ),
             _chunk_event("答案"),
             _model_end_event(
                 input_tokens=200,
@@ -783,11 +784,11 @@ def test_stream_thread_agent_accumulates_multi_step_tokens_and_tools(
     token_events = [e for e in events if e.get("type") == "token"]
     assert [e["content"] for e in token_events] == ["先查", "答案"]
     assert any(
-        e.get("type") == "tool_start" and e.get("name") == "get_today"
+        e.get("type") == "tool_start" and e.get("name") == "list_open_labs"
         for e in events
     )
     assert any(
-        e.get("type") == "tool_end" and e.get("name") == "get_today"
+        e.get("type") == "tool_end" and e.get("name") == "list_open_labs"
         for e in events
     )
     assert {"type": "done"} in events
@@ -805,6 +806,48 @@ def test_stream_thread_agent_accumulates_multi_step_tokens_and_tools(
     assert run.finished_at is not None
     assert message.content == "先查答案"
     assert message.status == "completed"
+
+
+def test_stream_thread_agent_tolerates_plain_text_tool_output(db, monkeypatch):
+    user = _user(db, "stream_plain_tool_user")
+    thread = AiThread(user_id=user.id, title="新对话")
+    db.add(thread)
+    db.commit()
+    prepared = prepare_thread_run("req-plain-tool", db, user, thread.id, "现在几点")
+    fake_agent = _FakeAgent(
+        [
+            _tool_start_event("get_today"),
+            _tool_end_event("get_today", "2026-12-31 16:00:00"),
+            _chunk_event("当前时间已获取"),
+            _model_end_event(
+                input_tokens=10, output_tokens=4, total_tokens=14
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        agent_service, "build_agent", lambda *args, **kwargs: fake_agent
+    )
+
+    events = _collect_stream(user, prepared, db)
+
+    assert not any(event.get("type") == "error" for event in events)
+    tool_end_events = [
+        event for event in events if event.get("type") == "tool_end"
+    ]
+    assert len(tool_end_events) == 1
+    assert tool_end_events[0]["name"] == "get_today"
+    assert tool_end_events[0]["preview"] == "2026-12-31 16:00:00"
+    assert {"type": "token", "content": "当前时间已获取"} in events
+    assert {"type": "done"} in events
+
+    db.expire_all()
+    run = db.get(AiRun, prepared.run_id)
+    message = db.get(AiMessage, prepared.assistant_message_id)
+    assert run.status == "completed"
+    assert run.error_code is None
+    assert run.tool_call_count == 1
+    assert message.status == "completed"
+    assert message.content == "当前时间已获取"
 
 
 def test_stream_thread_agent_failure_marks_failed_and_keeps_partial_content(
@@ -861,7 +904,6 @@ def test_stream_thread_agent_cancel_marks_aborted_and_keeps_partial_content(
             db=db,
             profile=validate_roles(["student"]),
             request_id="req-stream",
-            thread_id=prepared.thread_id,
         ):
             events.append(event)
 
