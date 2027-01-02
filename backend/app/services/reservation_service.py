@@ -609,7 +609,8 @@ def create_reservation(
     current_user: User,
     payload: ReservationCreateRequest,
     request_id: str | None = None,
-):
+    commit: bool = True,
+) -> Reservation:
     """创建预约记录"""
     role_profile = get_role_profile(current_user)
     required = booking_capability(payload.equipment_id)
@@ -634,7 +635,9 @@ def create_reservation(
         check_result = check_availability(db, payload, lock_conflicts=True)
         if not check_result.available:
             raise BusinessException(
-                code=check_result.http_status, message=check_result.message
+                code=check_result.http_status,
+                message=check_result.message,
+                error_code=check_result.reason_code,
             )
 
         reservation = Reservation(
@@ -659,24 +662,32 @@ def create_reservation(
             actor_id=current_user.id,
             request_id=request_id,
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+        return reservation
     except BusinessException:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
     except IntegrityError:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise BusinessException(
             code=409,
             message="预约冲突",
             error_code=ReservationErrorCode.CONFLICT.value,
         )
     except Exception as exc:
-        db.rollback()
-        raise BusinessException(
-            code=500,
-            message="创建预约失败",
-            error_code=ReservationErrorCode.INTERNAL_ERROR.value,
-        ) from exc
+        if commit:
+            db.rollback()
+            raise BusinessException(
+                code=500,
+                message="创建预约失败",
+                error_code=ReservationErrorCode.INTERNAL_ERROR.value,
+            ) from exc
+        raise exc
 
 
 def find_conflicts(

@@ -23,6 +23,7 @@ from app.schemas.ai import (
     AiThreadResponse,
     MessagesResponse,
 )
+from app.services.ai_confirmation_service import get_confirmations_by_ids
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,10 @@ def get_thread_detail(
         .order_by(AiMessage.id.asc())
     ).all()
 
+    confirmations = get_confirmations_by_ids(
+        db, [msg.confirmation_id for msg in messages if msg.confirmation_id]
+    )
+
     messages_details = [
         MessagesResponse(
             id=msg.id,
@@ -113,6 +118,7 @@ def get_thread_detail(
             steps=_parse_json_optional(msg.steps_json),
             confirmation_id=msg.confirmation_id,
             create_time=msg.create_time,
+            confirmation=confirmations.get(msg.confirmation_id, None),
         )
         for msg in messages
     ]

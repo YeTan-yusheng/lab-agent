@@ -24,6 +24,21 @@ class AiThreadResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ConfirmationResponse(BaseModel):
+    id: str
+    thread_id: str
+    run_id: str
+    tool_name: str
+    display_summary: str
+    payload: dict[str, Any]
+    status: str
+    expires_at: datetime
+    decided_at: datetime | None = None
+    result: dict[str, Any] | None = None
+    error_code: str | None = None
+    create_time: datetime | None = None
+
+
 class MessagesResponse(BaseModel):
     id: int
     thread_id: str
@@ -34,6 +49,7 @@ class MessagesResponse(BaseModel):
     steps: Any | None = None
     confirmation_id: str | None = None
     create_time: datetime | None = None
+    confirmation: ConfirmationResponse | None = None
 
 
 class AiThreadDetail(BaseModel):

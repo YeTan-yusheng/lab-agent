@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     llm_base_url: str
     llm_model: str
     llm_timeout_seconds: int = 30
+    ai_confirmation_ttl_minutes: int = 10
     # embedding配置（未启用索引时可留空，U2 索引工厂在使用时校验）
     kb_index_worker_enabled: bool = True
     embedding_backend: str = "openai_compatible"

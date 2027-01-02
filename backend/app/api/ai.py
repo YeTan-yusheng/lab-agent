@@ -8,7 +8,7 @@ from app.core.response import Response
 from app.dependencies.auth import require_capability
 from app.models.user import User
 from app.schemas.ai import ChatRequest, SendMessageRequest
-from app.services import agent_service, ai_thread_service
+from app.services import agent_service, ai_thread_service, ai_confirmation_service
 from app.core.permissions import Capability, get_role_profile
 
 router = APIRouter(prefix="/ai", tags=["AI相关的API"])
@@ -137,3 +137,32 @@ def chat_in_thread(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/confirmations/{confirmation_id}/confirm")
+def confirm_action(
+    confirmation_id: str,
+    request: Request,
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    request_id = request.state.request_id
+    result = ai_confirmation_service.confirm_action(
+        db,
+        confirmation_id=confirmation_id,
+        current_user=current_user,
+        request_id=request_id,
+    )
+    return Response.success(data=result)
+
+
+@router.post("/confirmations/{confirmation_id}/reject")
+def reject_action(
+    confirmation_id: str,
+    current_user: User = Depends(require_capability(Capability.use_ai)),
+    db: Session = Depends(get_db),
+):
+    result = ai_confirmation_service.reject_action(
+        db, confirmation_id=confirmation_id, current_user=current_user
+    )
+    return Response.success(data=result)

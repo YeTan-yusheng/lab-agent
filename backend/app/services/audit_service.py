@@ -64,6 +64,9 @@ def _build_tool_calling_audit_record(
     request_id: str,
     result: str,
     error_code: str | None = None,
+    thread_id: str | None = None,
+    run_id: str | None = None,
+    latency_ms: int | None = None,
 ) -> AgentToolCallingAudit:
     return AgentToolCallingAudit(
         user_id=user_id,
@@ -73,4 +76,7 @@ def _build_tool_calling_audit_record(
         request_id=request_id,
         result=result,
         error_code=error_code[:64] if error_code is not None else None,
+        thread_id=thread_id,
+        run_id=run_id,
+        latency_ms=latency_ms,
     )
